@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GM-помощник — Stockfish подсказчик (для игры с ботами)</title>
+<style>
+  :root { --bg:#1e1f22; --panel:#2b2d31; --txt:#e6e6e6; --acc:#58a6ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:14px/1.5 system-ui, sans-serif; }
+  .wrap { max-width:960px; margin:0 auto; padding:16px; display:flex; gap:16px; flex-wrap:wrap; }
+  h1 { font-size:18px; margin:0 0 8px; }
+  .panel { background:var(--panel); border-radius:10px; padding:14px; }
+  .board-panel { flex:0 0 auto; }
+  .side { flex:1 1 320px; min-width:300px; }
+  #board { display:grid; grid-template-columns:repeat(8,44px); grid-template-rows:repeat(8,44px); border:2px solid #444; user-select:none; }
+  .sq { display:flex; align-items:center; justify-content:center; font-size:30px; cursor:pointer; }
+  .light { background:#eeeed2; } .dark { background:#769656; }
+  .sel { outline:3px solid #f7d34e; outline-offset:-3px; }
+  .hint { outline:3px solid var(--acc); outline-offset:-3px; }
+  button { background:var(--acc); color:#0b2545; border:0; border-radius:6px; padding:8px 12px; font-weight:600; cursor:pointer; margin:2px; }
+  button.sec { background:#4a4d52; color:var(--txt); }
+  input, select { background:#111; color:var(--txt); border:1px solid #555; border-radius:6px; padding:6px 8px; width:100%; }
+  label { display:block; margin:8px 0 2px; color:#aaa; font-size:12px; }
+  #status { margin-top:8px; color:#f7d34e; min-height:20px; }
+  #output { white-space:pre-wrap; background:#111; border-radius:6px; padding:10px; min-height:120px; margin-top:8px; font-family:ui-monospace, monospace; font-size:13px; }
+  .moves { font-size:13px; color:#bbb; margin-top:8px; }
+  .mv { display:inline-block; background:#3a3d42; border-radius:4px; padding:1px 6px; margin:2px; cursor:pointer; }
+  .mv:hover { background:var(--acc); color:#000; }
+  .note { color:#888; font-size:12px; margin-top:10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel board-panel">
+    <h1>GM-помощник</h1>
+    <div id="board"></div>
+    <div style="margin-top:10px">
+      <button id="btnEngine">Совет GM</button>
+      <button id="btnUndo" class="sec">Отменить ход</button>
+      <button id="btnFlip" class="sec">Перевернуть</button>
+      <button id="btnNew" class="sec">Новая партия</button>
+    </div>
+    <div class="moves" id="moveList"></div>
+  </div>
+
+  <div class="panel side">
+    <label>Ход бота (введи ход соперника, напр. e7e5 или e5)</label>
+    <input id="oppMove" placeholder="e7e5 / e5 / Nf6">
+    <button id="btnOpp" class="sec">Сделать ход бота</button>
+
+    <label>FEN позиции (можно вставить любой)</label>
+    <input id="fen" placeholder="FEN">
+    <button id="btnLoadFen" class="sec">Загрузить FEN</button>
+
+    <label>Сила движка (глубина)</label>
+    <select id="depth">
+      <option>6</option><option>8</option><option selected>10</option>
+      <option>12</option><option>14</option><option>16</option>
+    </select>
+
+    <label>Формат ответа</label>
+    <select id="fmt">
+      <option value="san" selected>Обычный (Nf3, e4)</option>
+      <option value="coord">Координаты (g1f3, e2e4)</option>
+    </select>
+
+    <div id="status">Загрузка движка…</div>
+    <div id="output"></div>
+    <div class="note">
+      Для игры с ботами на chess.com: вводи ходы бота в поле сверху,
+      свой ход делай кликом по доске, «Совет GM» покажет лучший ход.
+      Движок: Stockfish (WASM), работает локально в браузере.
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chess.js@0.10.3/chess.min.js"></script>
+<script>
+const UNI = { p:'♟', n:'♞', b:'♝', r:'♜', q:'♛', k:'♚',
+              P:'♙', N:'♘', B:'♗', R:'♖', Q:'♕', K:'♔' };
+
+let game = new Chess();
+let flipped = false;
+let selected = null;
+let lastHint = null;
+let engine = null;
+let engineReady = false;
+let busy = false;
+
+/* ---------- engine ---------- */
+const CDNS = [
+  'https://cdn.jsdelivr.net/npm/stockfish@10.0.2/stockfish.js',
+  'https://unpkg.com/stockfish@10.0.2/stockfish.js',
+  'https://cdnjs.cloudflare.com/ajax/libs/stockfish.js/10.0.2/stockfish.js'
+];
+
+function setStatus(t){ document.getElementById('status').textContent = t; }
+
+async function loadEngine(){
+  for (const url of CDNS){
+    try {
+      engine = await new Promise((res, rej) => {
+        const s = document.createElement('script');
+        s.src = url;
+        s.onload = () => res(url);
+        s.onerror = () => rej(new Error('fail ' + url));
+        document.head.appendChild(s);
+      });
+      if (typeof Stockfish === 'function') break;
+      engine = null;
+    } catch(e){ engine = null; }
+  }
+  if (!engine || typeof Stockfish !== 'function'){
+    setStatus('❌ Не удалось загрузить Stockfish. Проверь интернет и обнови страницу.');
+    return;
+  }
+  try {
+    const inst = await Stockfish();
+    inst.addMessageListener(onEngineLine);
+    engine = inst;
+    engine.postMessage('uci');
+    engine.postMessage('isready');
+  } catch(e){
+    setStatus('❌ Ошибка запуска движка: ' + e.message);
+  }
+}
+
+function onEngineLine(line){
+  if (line === 'readyok'){ engineReady = true; setStatus('✅ Движок готов. Нажми «Совет GM».'); }
+  if (line.startsWith('info') && line.includes(' pv ')) handleInfo(line);
+  if (line.startsWith('bestmove')) handleBest(line);
+}
+
+function bestFromInfo(line){
+  const d = line.match(/ depth (\d+)/), m = line.match(/ multipv (\d+)/),
+        s = line.match(/ score (cp|mate) (-?\d+)/), pv = line.match(/ pv (.+)$/);
+  return { depth: d ? +d[1] : 0, n: m ? +m[1] : 1,
+           type: s ? s[1] : null, score: s ? +s[2] : null,
+           pv: pv ? pv[1].trim() : '' };
+}
+
+let infoLines = [];
+function handleInfo(line){
+  const i = bestFromInfo(line);
+  if (i.n === 1) infoLines = [];
+  infoLines[i.n - 1] = i;
+  renderOutput(null);
+}
+
+function scoreText(t, s, forWhite){
+  if (s === null) return '?';
+  let v = (t === 'mate') ? (Math.abs(s) + '#') : (s / 100).toFixed(2);
+  if (t !== 'mate' && !forWhite) v = (s === 0) ? v : (-s / 100).toFixed(2);
+  return v;
+}
+
+function renderOutput(best){
+  const out = [];
+  const turn = game.turn() === 'w';
+  infoLines.slice(0, 3).forEach((i, idx) => {
+    if (!i || !i.pv) return;
+    const pvSan = pvToSan(i.pv);
+    out.push(`${idx+1}. ${pvSan[0] || '?'}  (${scoreText(i.type, i.score, turn)}, глубина ${i.depth})`);
+    if (pvSan.length > 1) out.push(`   линия: ${pvSan.join(' ')}`);
+  });
+  if (best) out.unshift('★ Лучший ход: ' + best);
+  document.getElementById('output').textContent = out.join('\n') || '…';
+}
+
+function pvToSan(pv){
+  const g = new Chess(game.fen());
+  const res = [];
+  for (const uci of pv.split(/\s+/)){
+    const m = g.move({ from: uci.slice(0,2), to: uci.slice(2,4), promotion: uci.slice(4,5) || undefined });
+    if (!m) break;
+    res.push(m.san);
+  }
+  return res;
+}
+
+function askEngine(){
+  if (!engineReady || busy) { if (!engineReady) setStatus('Движок ещё грузится…'); return; }
+  busy = true;
+  infoLines = [];
+  const depth = document.getElementById('depth').value;
+  engine.postMessage('position fen ' + game.fen());
+  engine.postMessage('go depth ' + depth);
+  setStatus('Думаю…');
+  setTimeout(() => { busy = false; }, 300);
+}
+
+function handleBest(line){
+  const uci = line.split(' ')[1];
+  if (!uci || uci === '(none)') { setStatus('Нет доступных ходов.'); return; }
+  const m = game.move({ from: uci.slice(0,2), to: uci.slice(2,4), promotion: uci.slice(4,5) || undefined });
+  if (!m) { setStatus('Движок вернул невозможный ход.'); return; }
+  const fmt = document.getElementById('fmt').value;
+  const shown = (fmt === 'coord') ? uci.slice(0,4) : m.san;
+  setStatus('★ Совет GM: ' + shown);
+  lastHint = { from: uci.slice(0,2), to: uci.slice(2,4) };
+  renderOutput(shown);
+  draw();
+  game.undo();
+  draw();
+}
+
+/* ---------- board ---------- */
+function draw(){
+  const board = document.getElementById('board');
+  board.innerHTML = '';
+  const rows = flipped ? [...Array(8).keys()] : [...Array(8).keys()].reverse();
+  const cols = flipped ? [...Array(8).keys()].reverse() : [...Array(8).keys()];
+  for (const r of rows){
+    for (const c of cols){
+      const file = 'abcdefgh'[c], rank = r + 1;
+      const sq = file + rank;
+      const d = document.createElement('div');
+      d.className = 'sq ' + (((r + c) % 2) ? 'dark' : 'light');
+      const p = game.get(sq);
+      if (p) d.textContent = UNI[p.color === 'w' ? p.type.toUpperCase() : p.type];
+      if (selected === sq) d.classList.add('sel');
+      if (lastHint && (sq === lastHint.from || sq === lastHint.to)) d.classList.add('hint');
+      d.onclick = () => onSquare(sq);
+      board.appendChild(d);
+    }
+  }
+  const hist = game.history();
+  document.getElementById('moveList').innerHTML = hist.length
+    ? hist.map(h => '<span class="mv" title="нажми, чтобы отменить до этого хода">' + h + '</span>').join(' ')
+    : '<i>ходов пока нет</i>';
+  document.getElementById('fen').value = game.fen();
+}
+
+function onSquare(sq){
+  const p = game.get(sq);
+  if (selected){
+    const mv = game.move({ from: selected, to: sq, promotion: 'q' });
+    selected = null;
+    if (mv){ lastHint = null; infoLines = []; renderOutput(null); setStatus('Ход сделан: ' + mv.san); draw(); return; }
+  }
+  if (p && p.color === game.turn()) selected = sq;
+  draw();
+}
+
+/* ---------- controls ---------- */
+document.getElementById('btnEngine').onclick = askEngine;
+
+document.getElementById('btnUndo').onclick = () => { game.undo(); lastHint = null; infoLines = []; renderOutput(null); draw(); };
+
+document.getElementById('btnFlip').onclick = () => { flipped = !flipped; draw(); };
+
+document.getElementById('btnNew').onclick = () => { game = new Chess(); lastHint = null; selected = null; infoLines = []; renderOutput(null); setStatus('Новая партия.'); draw(); };
+
+document.getElementById('btnOpp').onclick = () => {
+  const v = document.getElementById('oppMove').value.trim();
+  if (!v) return;
+  const m = game.move(v) || game.move({ from: v.slice(0,2), to: v.slice(2,4) });
+  if (m){ lastHint = null; infoLines = []; renderOutput(null); setStatus('Бот сыграл: ' + m.san); }
+  else setStatus('❌ Некорректный ход бота: ' + v);
+  document.getElementById('oppMove').value = '';
+  draw();
+};
+
+document.getElementById('btnLoadFen').onclick = () => {
+  const f = document.getElementById('fen').value.trim();
+  const g = new Chess();
+  if (g.load(f)){ game = g; lastHint = null; infoLines = []; renderOutput(null); setStatus('Позиция загружена.'); }
+  else setStatus('❌ Некорректный FEN.');
+  draw();
+};
+
+document.getElementById('oppMove').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('btnOpp').click(); });
+
+/* ---------- start ---------- */
+draw();
+renderOutput(null);
+setStatus('Загрузка движка…');
+loadEngine();
+
+/* demo: start position is preloaded, engine will suggest e4/d4/Nf3 on first press */
+</script>
+</body>
+</html>

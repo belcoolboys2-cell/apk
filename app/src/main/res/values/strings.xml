@@ -1,6 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">PushDuel</string>
-    <string name="widget_label">PushDuel — дуэль</string>
-    <string name="widget_desc">Мои и счет друга отжимания и дней до конца дуэли</string>
-</resources>

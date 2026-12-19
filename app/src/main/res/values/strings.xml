@@ -1,23 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">2048 Upgraded</string>
-    <string name="subtitle">swipe, merge, upgrade</string>
-    <string name="play">Play</string>
-    <string name="shop">Shop</string>
-    <string name="back">Back</string>
-    <string name="again">Play again</string>
-    <string name="menu">Menu</string>
-    <string name="score">Score</string>
-    <string name="best">Best</string>
-    <string name="coins">Coins</string>
-    <string name="game_over">Game over</string>
-    <string name="new_best">New record!</string>
-    <string name="earned_fmt">Coins earned: +%d</string>
-    <string name="max">MAX</string>
-    <string name="shop_hint">Tap an upgrade to buy it</string>
-    <string name="bomb_hint">Tap a tile to destroy it</string>
-    <string name="up_undo">Undo</string>
-    <string name="up_bomb">Bomb</string>
-    <string name="up_start">Extra start tile</string>
-    <string name="up_coin">Golden merges</string>
+    <string name="app_name">Bodycam Corridor</string>
 </resources>

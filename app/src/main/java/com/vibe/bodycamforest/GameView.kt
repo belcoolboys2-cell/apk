@@ -1,0 +1,1479 @@
+package com.vibe.bodycamforest
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+private data class Vec3(val x: Float, val y: Float, val z: Float) {
+    operator fun plus(other: Vec3) = Vec3(x + other.x, y + other.y, z + other.z)
+    operator fun minus(other: Vec3) = Vec3(x - other.x, y - other.y, z - other.z)
+    operator fun times(scale: Float) = Vec3(x * scale, y * scale, z * scale)
+    fun length() = sqrt(x * x + y * y + z * z)
+    fun dot(other: Vec3) = x * other.x + y * other.y + z * other.z
+    fun cross(other: Vec3) = Vec3(
+        y * other.z - z * other.y,
+        z * other.x - x * other.z,
+        x * other.y - y * other.x
+    )
+    fun normalized(): Vec3 {
+        val value = length()
+        return if (value > 0.0001f) this * (1f / value) else Vec3(0f, 0f, 1f)
+    }
+}
+
+private data class ScreenPoint(val x: Float, val y: Float, val depth: Float, val scale: Float)
+
+private data class Tree(
+    val pos: Vec3,
+    val height: Float,
+    val radius: Float,
+    val pine: Boolean,
+    val tint: Int
+)
+
+private enum class BotModel(val label: String, val height: Float, val width: Float) {
+    RANGER("RANGER", 1.8f, 0.55f),
+    SCOUT("SCOUT", 1.7f, 0.45f),
+    HEAVY("HEAVY", 2.0f, 0.75f)
+}
+
+private data class Bot(
+    var pos: Vec3,
+    var yaw: Float,
+    val model: BotModel,
+    val color: Int,
+    var health: Float = 100f,
+    var walkPhase: Float = 0f,
+    var wanderAngle: Float = 0f,
+    var wanderTimer: Float = 0f,
+    var attackTimer: Float = 0f,
+    var moving: Boolean = false,
+    var dead: Boolean = false,
+    var deadTimer: Float = 0f
+)
+
+private data class RenderItem(
+    val distance: Float,
+    val tree: Tree? = null,
+    val bot: Bot? = null
+)
+
+private data class Face3D(
+    val points: List<Vec3>,
+    val normal: Vec3,
+    val color: Int,
+    val emissive: Boolean = false
+)
+
+private data class DrawFace(
+    val depth: Float,
+    val points: List<ScreenPoint>,
+    val color: Int
+)
+
+private data class BoxFace(val indices: List<Int>, val normal: Vec3)
+
+private val BOX_FACES = listOf(
+    BoxFace(listOf(4, 5, 6, 7), Vec3(0f, 0f, 1f)),
+    BoxFace(listOf(1, 0, 3, 2), Vec3(0f, 0f, -1f)),
+    BoxFace(listOf(5, 1, 2, 6), Vec3(1f, 0f, 0f)),
+    BoxFace(listOf(0, 4, 7, 3), Vec3(-1f, 0f, 0f)),
+    BoxFace(listOf(3, 7, 6, 2), Vec3(0f, 1f, 0f)),
+    BoxFace(listOf(0, 1, 5, 4), Vec3(0f, -1f, 0f))
+)
+
+private val LIGHT_DIR = Vec3(-0.35f, 0.85f, 0.25f).normalized()
+
+private const val PI_F = 3.1415927f
+
+private val CHARACTER_COLORS = intArrayOf(
+    Color.rgb(91, 110, 72),
+    Color.rgb(161, 132, 91),
+    Color.rgb(83, 96, 112),
+    Color.rgb(133, 72, 65)
+)
+
+private val CHARACTER_COLOR_NAMES = arrayOf("OLIVE", "TAN", "GRAY", "RED")
+
+class GameView(context: Context) : View(context) {
+
+    private enum class Screen { MENU, PLAY, OVER }
+
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val random = Random.Default
+    private val trees = ArrayList<Tree>()
+    private val bots = ArrayList<Bot>()
+    private val worldFaces = ArrayList<Face3D>()
+    private val obstacles = ArrayList<Vec3>()
+    private val pointerActions = HashMap<Int, String>()
+
+    private val modelButtons = Array(3) { RectF() }
+    private val colorButtons = Array(4) { RectF() }
+    private val startButton = RectF()
+    private val restartButton = RectF()
+    private val menuButton = RectF()
+    private val pauseButton = RectF()
+    private val forwardButton = RectF()
+    private val backButton = RectF()
+    private val leftButton = RectF()
+    private val rightButton = RectF()
+    private val fireButton = RectF()
+    private val reloadButton = RectF()
+
+    private var screen = Screen.MENU
+    private var selectedModel = BotModel.RANGER
+    private var selectedColor = 0
+    private var w = 0f
+    private var h = 0f
+    private var focal = 1f
+    private var clock = 0f
+    private var elapsed = 0f
+    private var lastFrame = 0L
+
+    private var playerPos = Vec3(0f, 0f, 0f)
+    private var yaw = 0f
+    private var pitch = 0f
+    private var health = 100f
+    private var ammo = 30
+    private var score = 0
+    private var reloadTimer = 0f
+    private var fireCooldown = 0f
+    private var recoil = 0f
+    private var muzzleFlash = 0f
+    private var damageFlash = 0f
+    private var hitMarker = 0f
+    private var tracerTimer = 0f
+    private var walkPhase = 0f
+    private var moveAmount = 0f
+    private var paused = false
+
+    private var forwardHeld = false
+    private var backHeld = false
+    private var leftHeld = false
+    private var rightHeld = false
+    private var fireHeld = false
+    private var lookPointer = -1
+    private var lastLookX = 0f
+    private var lastLookY = 0f
+
+    private val frame = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            val dt = min(0.05f, (now - lastFrame) / 1000f)
+            lastFrame = now
+            clock += dt
+            if (screen == Screen.PLAY && !paused) step(dt)
+            invalidate()
+            postOnAnimation(this)
+        }
+    }
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        lastFrame = SystemClock.uptimeMillis()
+        postOnAnimation(frame)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(frame)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(width: Int, height: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(width, height, oldw, oldh)
+        w = width.toFloat()
+        h = height.toFloat()
+        focal = w * 0.92f
+        val s = min(w, h)
+
+        for (i in 0..2) {
+            val left = w * 0.07f + i * w * 0.16f
+            modelButtons[i].set(left, h * 0.37f, left + w * 0.14f, h * 0.47f)
+        }
+        for (i in 0..3) {
+            val left = w * 0.07f + i * w * 0.10f
+            colorButtons[i].set(left, h * 0.59f, left + s * 0.065f, h * 0.59f + s * 0.065f)
+        }
+        startButton.set(w * 0.07f, h * 0.78f, w * 0.43f, h * 0.90f)
+        restartButton.set(w * 0.27f, h * 0.60f, w * 0.48f, h * 0.73f)
+        menuButton.set(w * 0.52f, h * 0.60f, w * 0.73f, h * 0.73f)
+
+        val dpadX = w * 0.13f
+        val dpadY = h * 0.72f
+        val buttonSize = s * 0.12f
+        forwardButton.set(dpadX - buttonSize / 2f, dpadY - buttonSize * 1.5f,
+            dpadX + buttonSize / 2f, dpadY - buttonSize * 0.5f)
+        backButton.set(dpadX - buttonSize / 2f, dpadY + buttonSize * 0.5f,
+            dpadX + buttonSize / 2f, dpadY + buttonSize * 1.5f)
+        leftButton.set(dpadX - buttonSize * 1.5f, dpadY - buttonSize / 2f,
+            dpadX - buttonSize * 0.5f, dpadY + buttonSize / 2f)
+        rightButton.set(dpadX + buttonSize * 0.5f, dpadY - buttonSize / 2f,
+            dpadX + buttonSize * 1.5f, dpadY + buttonSize / 2f)
+        fireButton.set(w * 0.87f - s * 0.09f, h * 0.67f - s * 0.09f,
+            w * 0.87f + s * 0.09f, h * 0.67f + s * 0.09f)
+        reloadButton.set(w * 0.72f - s * 0.06f, h * 0.87f - s * 0.06f,
+            w * 0.72f + s * 0.06f, h * 0.87f + s * 0.06f)
+        pauseButton.set(w - s * 0.13f, s * 0.03f, w - s * 0.03f, s * 0.13f)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                performClick()
+                if (screen == Screen.PLAY) {
+                    handlePlayDown(event.getPointerId(0), event.getX(0), event.getY(0))
+                } else {
+                    handleMenuTap(event.getX(0), event.getY(0))
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (screen == Screen.PLAY) {
+                    val index = event.actionIndex
+                    handlePlayDown(event.getPointerId(index), event.getX(index), event.getY(index))
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (screen == Screen.PLAY && !paused) {
+                    for (index in 0 until event.pointerCount) {
+                        if (event.getPointerId(index) == lookPointer) {
+                            val x = event.getX(index)
+                            val y = event.getY(index)
+                            yaw += (x - lastLookX) * 0.005f
+                            pitch = (pitch - (y - lastLookY) * 0.004f).coerceIn(-0.65f, 0.65f)
+                            lastLookX = x
+                            lastLookY = y
+                        }
+                    }
+                }
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                releasePointer(event.getPointerId(event.actionIndex))
+            }
+            MotionEvent.ACTION_UP -> {
+                releaseAll()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                releaseAll()
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (screen != Screen.PLAY) return super.onKeyDown(keyCode, event)
+        when (keyCode) {
+            KeyEvent.KEYCODE_W -> forwardHeld = true
+            KeyEvent.KEYCODE_S -> backHeld = true
+            KeyEvent.KEYCODE_A -> leftHeld = true
+            KeyEvent.KEYCODE_D -> rightHeld = true
+            KeyEvent.KEYCODE_R -> startReload()
+            KeyEvent.KEYCODE_SPACE -> shoot()
+            KeyEvent.KEYCODE_ESCAPE -> paused = !paused
+            else -> return super.onKeyDown(keyCode, event)
+        }
+        return true
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_W -> forwardHeld = false
+            KeyEvent.KEYCODE_S -> backHeld = false
+            KeyEvent.KEYCODE_A -> leftHeld = false
+            KeyEvent.KEYCODE_D -> rightHeld = false
+            else -> return super.onKeyUp(keyCode, event)
+        }
+        return true
+    }
+
+    private fun handleMenuTap(x: Float, y: Float) {
+        if (screen == Screen.OVER) {
+            if (restartButton.contains(x, y)) startGame()
+            if (menuButton.contains(x, y)) screen = Screen.MENU
+            return
+        }
+        for (i in 0..2) {
+            if (modelButtons[i].contains(x, y)) selectedModel = BotModel.values()[i]
+        }
+        for (i in 0..3) {
+            if (colorButtons[i].contains(x, y)) selectedColor = i
+        }
+        if (startButton.contains(x, y)) startGame()
+    }
+
+    private fun handlePlayDown(id: Int, x: Float, y: Float) {
+        if (pauseButton.contains(x, y)) {
+            paused = !paused
+            releaseAll()
+            return
+        }
+        if (paused) return
+        when {
+            fireButton.contains(x, y) -> {
+                pointerActions[id] = "fire"
+                fireHeld = true
+                shoot()
+            }
+            reloadButton.contains(x, y) -> {
+                pointerActions[id] = "reload"
+                startReload()
+            }
+            forwardButton.contains(x, y) -> {
+                pointerActions[id] = "forward"
+                forwardHeld = true
+            }
+            backButton.contains(x, y) -> {
+                pointerActions[id] = "back"
+                backHeld = true
+            }
+            leftButton.contains(x, y) -> {
+                pointerActions[id] = "left"
+                leftHeld = true
+            }
+            rightButton.contains(x, y) -> {
+                pointerActions[id] = "right"
+                rightHeld = true
+            }
+            else -> {
+                pointerActions[id] = "look"
+                lookPointer = id
+                lastLookX = x
+                lastLookY = y
+            }
+        }
+    }
+
+    private fun releasePointer(id: Int) {
+        when (pointerActions.remove(id)) {
+            "fire" -> fireHeld = false
+            "forward" -> forwardHeld = false
+            "back" -> backHeld = false
+            "left" -> leftHeld = false
+            "right" -> rightHeld = false
+            "look" -> if (lookPointer == id) lookPointer = -1
+        }
+    }
+
+    private fun releaseAll() {
+        pointerActions.clear()
+        forwardHeld = false
+        backHeld = false
+        leftHeld = false
+        rightHeld = false
+        fireHeld = false
+        lookPointer = -1
+    }
+
+    private fun randomFloat(from: Float, until: Float): Float =
+        from + random.nextFloat() * (until - from)
+
+    private fun startGame() {
+        screen = Screen.PLAY
+        paused = false
+        playerPos = Vec3(0f, 0f, -24f)
+        yaw = 0f
+        pitch = 0f
+        health = 100f
+        ammo = 30
+        score = 0
+        elapsed = 0f
+        reloadTimer = 0f
+        fireCooldown = 0f
+        recoil = 0f
+        muzzleFlash = 0f
+        damageFlash = 0f
+        hitMarker = 0f
+        tracerTimer = 0f
+        walkPhase = 0f
+        moveAmount = 0f
+        releaseAll()
+        generateWorld()
+    }
+
+    private fun generateWorld() {
+        trees.clear()
+        bots.clear()
+        worldFaces.clear()
+        obstacles.clear()
+        buildCorridor()
+        repeat(9) {
+            val angle = randomFloat(-PI_F, PI_F)
+            bots.add(Bot(
+                Vec3(randomFloat(-2f, 2f), 0f, randomFloat(-15f, 25f)),
+                angle,
+                BotModel.values()[random.nextInt(3)],
+                CHARACTER_COLORS[random.nextInt(CHARACTER_COLORS.size)],
+                wanderAngle = angle,
+                wanderTimer = randomFloat(1f, 4f)
+            ))
+        }
+    }
+
+    private fun buildCorridor() {
+        val floorColors = intArrayOf(
+            Color.rgb(116, 82, 49),
+            Color.rgb(126, 89, 53),
+            Color.rgb(108, 75, 45),
+            Color.rgb(133, 94, 57)
+        )
+        val wallColors = intArrayOf(
+            Color.rgb(174, 132, 82),
+            Color.rgb(184, 142, 91),
+            Color.rgb(165, 123, 77),
+            Color.rgb(190, 148, 96)
+        )
+        val darkWood = Color.rgb(70, 45, 28)
+        val frameWood = Color.rgb(133, 91, 51)
+        var index = 0
+        for (z in -30..26 step 4) {
+            val centerZ = (z + 2).toFloat()
+            addBox(worldFaces, Vec3(0f, -0.08f, centerZ), Vec3(6f, 0.16f, 3.96f),
+                floorColors[index % floorColors.size])
+            addBox(worldFaces, Vec3(0f, 3.25f, centerZ), Vec3(6f, 0.12f, 3.96f),
+                Color.rgb(92, 72, 51))
+            index++
+        }
+        for (z in -30..27 step 3) {
+            val centerZ = (z + 1.5f).toFloat()
+            for (side in floatArrayOf(-1f, 1f)) {
+                val wallColor = wallColors[index % wallColors.size]
+                addBox(worldFaces, Vec3(side * 3.08f, 1.6f, centerZ),
+                    Vec3(0.16f, 3.2f, 2.96f), wallColor)
+                if (index % 2 == 0) {
+                    addBox(worldFaces, Vec3(side * 2.99f, 1.1f + (index % 3) * 0.45f, centerZ),
+                        Vec3(0.01f, 0.018f, 2.8f), shade(wallColor, 0.72f))
+                }
+                index++
+            }
+        }
+        for (z in -30..24 step 6) {
+            val centerZ = (z + 3f).toFloat()
+            for (side in floatArrayOf(-1f, 1f)) {
+                addBox(worldFaces, Vec3(side * 2.97f, 0.12f, centerZ),
+                    Vec3(0.08f, 0.24f, 5.96f), darkWood)
+            }
+            addBox(worldFaces, Vec3(0f, 3.02f, centerZ), Vec3(6f, 0.18f, 0.18f), darkWood)
+        }
+        for (doorZ in intArrayOf(-18, -6, 6, 18)) {
+            for (side in floatArrayOf(-1f, 1f)) {
+                val x = side * 2.96f
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ.toFloat()),
+                    Vec3(0.08f, 2.3f, 1.25f), Color.rgb(83, 54, 34))
+                addBox(worldFaces, Vec3(x, 2.35f, doorZ.toFloat()),
+                    Vec3(0.12f, 0.12f, 1.45f), frameWood)
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ - 0.68f),
+                    Vec3(0.12f, 2.3f, 0.12f), frameWood)
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ + 0.68f),
+                    Vec3(0.12f, 2.3f, 0.12f), frameWood)
+                addBox(worldFaces, Vec3(side * 2.87f, 1.1f, doorZ + 0.42f),
+                    Vec3(0.06f, 0.06f, 0.18f), Color.rgb(170, 175, 165))
+            }
+        }
+        for (z in intArrayOf(-24, -12, 0, 12, 24)) {
+            addBox(worldFaces, Vec3(0f, 3.12f, z.toFloat()), Vec3(1.4f, 0.06f, 0.4f),
+                Color.rgb(255, 244, 200), emissive = true)
+        }
+        val crates = arrayOf(
+            Vec3(-2.1f, 0.45f, -10f), Vec3(2.1f, 0.45f, -2f),
+            Vec3(-2.1f, 0.45f, 10f), Vec3(2.1f, 0.45f, 20f)
+        )
+        for (crate in crates) {
+            obstacles.add(crate)
+            addBox(worldFaces, crate, Vec3(0.9f, 0.9f, 0.9f), Color.rgb(125, 87, 48))
+            addBox(worldFaces, crate + Vec3(0f, 0.48f, 0f), Vec3(0.94f, 0.06f, 0.94f), darkWood)
+        }
+        addBox(worldFaces, Vec3(0f, 1.6f, 30f), Vec3(6f, 3.2f, 0.2f), wallColors[1])
+        addBox(worldFaces, Vec3(0f, 1.6f, -30f), Vec3(6f, 3.2f, 0.2f), wallColors[2])
+    }
+
+    private fun addBox(
+        faces: MutableList<Face3D>,
+        center: Vec3,
+        size: Vec3,
+        color: Int,
+        right: Vec3 = Vec3(1f, 0f, 0f),
+        up: Vec3 = Vec3(0f, 1f, 0f),
+        forward: Vec3 = Vec3(0f, 0f, 1f),
+        emissive: Boolean = false
+    ) {
+        val hx = size.x * 0.5f
+        val hy = size.y * 0.5f
+        val hz = size.z * 0.5f
+        val local = arrayOf(
+            Vec3(-hx, -hy, -hz), Vec3(hx, -hy, -hz),
+            Vec3(hx, hy, -hz), Vec3(-hx, hy, -hz),
+            Vec3(-hx, -hy, hz), Vec3(hx, -hy, hz),
+            Vec3(hx, hy, hz), Vec3(-hx, hy, hz)
+        )
+        val world = local.map { center + right * it.x + up * it.y + forward * it.z }
+        for (face in BOX_FACES) {
+            val normal = (right * face.normal.x + up * face.normal.y + forward * face.normal.z).normalized()
+            faces.add(Face3D(face.indices.map { world[it] }, normal, color, emissive))
+        }
+    }
+
+    private fun addBeam(
+        faces: MutableList<Face3D>,
+        start: Vec3,
+        end: Vec3,
+        width: Float,
+        color: Int
+    ) {
+        val delta = end - start
+        val length = delta.length()
+        if (length < 0.001f) return
+        val forward = delta * (1f / length)
+        val reference = if (abs(forward.y) > 0.95f) Vec3(1f, 0f, 0f) else Vec3(0f, 1f, 0f)
+        val right = reference.cross(forward).normalized()
+        val up = forward.cross(right).normalized()
+        addBox(faces, (start + end) * 0.5f, Vec3(width, width, length), color, right, up, forward)
+    }
+
+    private fun step(dt: Float) {
+        elapsed += dt
+        fireCooldown = max(0f, fireCooldown - dt)
+        recoil = max(0f, recoil - dt * 4.5f)
+        muzzleFlash = max(0f, muzzleFlash - dt)
+        damageFlash = max(0f, damageFlash - dt * 1.8f)
+        hitMarker = max(0f, hitMarker - dt * 4f)
+        tracerTimer = max(0f, tracerTimer - dt)
+        if (reloadTimer > 0f) {
+            reloadTimer -= dt
+            if (reloadTimer <= 0f) {
+                reloadTimer = 0f
+                ammo = 30
+            }
+        }
+
+        val forwardInput = (if (forwardHeld) 1 else 0) - (if (backHeld) 1 else 0)
+        val sideInput = (if (rightHeld) 1 else 0) - (if (leftHeld) 1 else 0)
+        val moving = forwardInput != 0 || sideInput != 0
+        if (moving) {
+            val forward = Vec3(sin(yaw), 0f, cos(yaw))
+            val right = Vec3(cos(yaw), 0f, -sin(yaw))
+            val direction = (forward * forwardInput.toFloat() + right * sideInput.toFloat()).normalized()
+            val speed = if (forwardHeld && !backHeld) 4.2f else 2.8f
+            playerPos = resolveCollision(playerPos + direction * (speed * dt))
+            walkPhase += dt * speed * 3.2f
+            moveAmount = min(1f, moveAmount + dt * 6f)
+        } else {
+            moveAmount = max(0f, moveAmount - dt * 6f)
+        }
+
+        if (fireHeld && fireCooldown <= 0f && reloadTimer <= 0f) shoot()
+        updateBots(dt)
+        if (health <= 0f) {
+            health = 0f
+            screen = Screen.OVER
+            releaseAll()
+        }
+    }
+
+    private fun resolveCollision(next: Vec3): Vec3 {
+        val clamped = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
+        for (obstacle in obstacles) {
+            val dx = clamped.x - obstacle.x
+            val dz = clamped.z - obstacle.z
+            if (dx * dx + dz * dz < 0.75f * 0.75f) return playerPos
+        }
+        return clamped
+    }
+
+    private fun updateBots(dt: Float) {
+        for (bot in bots) {
+            if (bot.dead) {
+                bot.deadTimer += dt
+                bot.moving = false
+                continue
+            }
+            val toPlayer = playerPos - bot.pos
+            val distance = toPlayer.length()
+            var direction = Vec3(0f, 0f, 1f)
+            var speed = 0f
+            bot.attackTimer = max(0f, bot.attackTimer - dt)
+            if (distance < 12f) {
+                bot.yaw = atan2(toPlayer.x, toPlayer.z)
+                if (distance > 1.5f) {
+                    direction = toPlayer.normalized()
+                    speed = 1.8f
+                } else if (bot.attackTimer <= 0f) {
+                    health = max(0f, health - 8f)
+                    damageFlash = 1f
+                    bot.attackTimer = 1.2f
+                }
+            } else {
+                bot.wanderTimer -= dt
+                if (bot.wanderTimer <= 0f) {
+                    bot.wanderAngle = randomFloat(-PI_F, PI_F)
+                    bot.wanderTimer = randomFloat(1.5f, 4.5f)
+                }
+                bot.yaw = bot.wanderAngle
+                direction = Vec3(sin(bot.wanderAngle), 0f, cos(bot.wanderAngle))
+                speed = 0.7f
+            }
+            bot.moving = speed > 0f
+            if (bot.moving) {
+                val next = bot.pos + direction * (speed * dt)
+                bot.pos = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
+                bot.walkPhase += dt * speed * 5f
+            }
+        }
+    }
+
+    private fun startReload() {
+        if (screen == Screen.PLAY && !paused && reloadTimer <= 0f && ammo < 30) {
+            reloadTimer = 1.4f
+        }
+    }
+
+    private fun shoot() {
+        if (screen != Screen.PLAY || paused || reloadTimer > 0f || fireCooldown > 0f) return
+        if (ammo <= 0) {
+            startReload()
+            return
+        }
+        ammo--
+        fireCooldown = 0.12f
+        recoil = 1f
+        muzzleFlash = 0.07f
+        tracerTimer = 0.06f
+        val forward = Vec3(
+            sin(yaw) * cos(pitch),
+            sin(pitch),
+            cos(yaw) * cos(pitch)
+        ).normalized()
+        val camera = playerPos + Vec3(0f, 1.55f, 0f)
+        var bestBot: Bot? = null
+        var bestDot = 0.975f
+        for (bot in bots) {
+            if (bot.dead) continue
+            val target = bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f)
+            val delta = target - camera
+            val distance = delta.length()
+            if (distance > 35f) continue
+            val dot = delta.normalized().dot(forward)
+            if (dot > bestDot) {
+                bestDot = dot
+                bestBot = bot
+            }
+        }
+        bestBot?.let { bot ->
+            bot.health -= 34f
+            hitMarker = 1f
+            if (bot.health <= 0f) {
+                bot.dead = true
+                bot.deadTimer = 0f
+                score += 100
+            }
+        }
+        if (ammo == 0) startReload()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (w <= 0f || h <= 0f) return
+        when (screen) {
+            Screen.MENU -> drawMenu(canvas)
+            Screen.PLAY -> drawGame(canvas)
+            Screen.OVER -> {
+                drawGame(canvas)
+                drawGameOver(canvas)
+            }
+        }
+    }
+
+    private fun label(
+        canvas: Canvas,
+        value: String,
+        x: Float,
+        y: Float,
+        size: Float,
+        color: Int,
+        align: Paint.Align = Paint.Align.LEFT,
+        bold: Boolean = false
+    ) {
+        textPaint.color = color
+        textPaint.textSize = size
+        textPaint.textAlign = align
+        textPaint.isFakeBoldText = bold
+        textPaint.style = Paint.Style.FILL
+        canvas.drawText(value, x, y, textPaint)
+    }
+
+    private fun drawButton(canvas: Canvas, rect: RectF, value: String, selected: Boolean = false) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = if (selected) Color.argb(95, 156, 255, 87) else Color.argb(190, 20, 28, 24)
+        canvas.drawRoundRect(rect, 10f, 10f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f
+        paint.color = if (selected) Color.rgb(156, 255, 87) else Color.rgb(65, 78, 68)
+        canvas.drawRoundRect(rect, 10f, 10f, paint)
+        label(canvas, value, rect.centerX(), rect.centerY() + h * 0.018f,
+            min(w, h) * 0.047f, Color.WHITE, Paint.Align.CENTER, true)
+    }
+
+    private fun drawMenu(canvas: Canvas) {
+        paint.shader = LinearGradient(0f, 0f, 0f, h,
+            intArrayOf(Color.rgb(12, 20, 17), Color.rgb(5, 8, 7)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        paint.style = Paint.Style.FILL
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+
+        val s = min(w, h)
+        label(canvas, "BODYCAM", w * 0.07f, h * 0.18f, s * 0.12f,
+            Color.rgb(156, 255, 87), bold = true)
+        label(canvas, "WOODEN CORRIDOR", w * 0.07f, h * 0.25f, s * 0.045f,
+            Color.rgb(190, 205, 194))
+        label(canvas, "МОДЕЛЬ ПЕРСОНАЖА", w * 0.07f, h * 0.33f, s * 0.035f,
+            Color.rgb(150, 165, 153), bold = true)
+        for (i in 0..2) {
+            drawButton(canvas, modelButtons[i], BotModel.values()[i].label, selectedModel == BotModel.values()[i])
+        }
+        label(canvas, "ЦВЕТ ФОРМЫ", w * 0.07f, h * 0.55f, s * 0.035f,
+            Color.rgb(150, 165, 153), bold = true)
+        for (i in 0..3) {
+            val rect = colorButtons[i]
+            paint.style = Paint.Style.FILL
+            paint.color = CHARACTER_COLORS[i]
+            canvas.drawRoundRect(rect, 8f, 8f, paint)
+            if (selectedColor == i) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 3f
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(rect, 8f, 8f, paint)
+            }
+            label(canvas, CHARACTER_COLOR_NAMES[i], rect.centerX(), rect.bottom + s * 0.04f,
+                s * 0.026f, Color.rgb(190, 205, 194), Paint.Align.CENTER)
+        }
+        drawButton(canvas, startButton, "НАЧАТЬ СМЕНУ", true)
+        label(canvas, "Движение: панель слева  •  Камера: перетаскивание  •  Oгонь: FIRE  •  R: перезарядка",
+            w * 0.07f, h * 0.96f, s * 0.027f, Color.rgb(150, 165, 153))
+        drawMenuCharacter3D(canvas)
+    }
+
+    private fun drawMenuCharacter3D(canvas: Canvas) {
+        val oldPos = playerPos
+        val oldYaw = yaw
+        val oldPitch = pitch
+        val distance = (3.0f * w / h).coerceIn(4f, 12f)
+        try {
+            playerPos = Vec3(0f, 0f, -distance)
+            yaw = 0f
+            pitch = 0f
+            val bot = Bot(
+                Vec3(0f, 0f, 0f),
+                PI_F,
+                selectedModel,
+                CHARACTER_COLORS[selectedColor],
+                moving = true,
+                walkPhase = clock * 2f
+            )
+            val faces = ArrayList<Face3D>()
+            addBox(faces, Vec3(0f, -0.06f, 0f), Vec3(1.1f, 0.12f, 1.1f), Color.rgb(35, 42, 38))
+            addBotFaces(faces, bot)
+            canvas.save()
+            canvas.translate(w * 0.26f, -h * 0.12f)
+            drawFaces(canvas, faces)
+            canvas.restore()
+        } finally {
+            playerPos = oldPos
+            yaw = oldYaw
+            pitch = oldPitch
+        }
+        val s = min(w, h)
+        val cx = w * 0.76f
+        val baseY = h * 0.82f
+        label(canvas, selectedModel.label, cx, baseY + s * 0.07f, s * 0.04f,
+            Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
+        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
+            Color.rgb(190, 205, 194), Paint.Align.CENTER)
+    }
+
+    private fun drawMenuCharacter(canvas: Canvas) {
+        val s = min(w, h)
+        val cx = w * 0.76f
+        val baseY = h * 0.78f
+        val scale = s / 260f
+        val model = selectedModel
+        val color = CHARACTER_COLORS[selectedColor]
+        val skin = Color.rgb(201, 142, 104)
+        val height = model.height * 90f * scale
+        val width = model.width * 90f * scale
+        paint.style = Paint.Style.FILL
+        paint.color = color
+        canvas.drawRoundRect(cx - width / 2f, baseY - height * 0.72f,
+            cx + width / 2f, baseY - height * 0.30f, 12f, 12f, paint)
+        paint.color = skin
+        canvas.drawCircle(cx, baseY - height * 0.84f, width * 0.28f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = width * 0.22f
+        paint.color = color
+        canvas.drawLine(cx - width * 0.45f, baseY - height * 0.65f,
+            cx - width * 0.75f, baseY - height * 0.35f, paint)
+        canvas.drawLine(cx + width * 0.45f, baseY - height * 0.65f,
+            cx + width * 0.75f, baseY - height * 0.35f, paint)
+        paint.color = Color.rgb(35, 42, 38)
+        canvas.drawLine(cx - width * 0.22f, baseY - height * 0.30f,
+            cx - width * 0.35f, baseY, paint)
+        canvas.drawLine(cx + width * 0.22f, baseY - height * 0.30f,
+            cx + width * 0.35f, baseY, paint)
+        label(canvas, model.label, cx, baseY + s * 0.07f, s * 0.04f,
+            Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
+        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
+            Color.rgb(190, 205, 194), Paint.Align.CENTER)
+    }
+
+    private fun cameraSpace(point: Vec3): Vec3 {
+        val delta = point - (playerPos + Vec3(0f, 1.55f, 0f))
+        val sy = sin(yaw)
+        val cy = cos(yaw)
+        val sp = sin(pitch)
+        val cp = cos(pitch)
+        val rightX = delta.x * cy - delta.z * sy
+        val forwardFlat = delta.x * sy + delta.z * cy
+        val up = -forwardFlat * sp + delta.y * cp
+        val forward = forwardFlat * cp + delta.y * sp
+        return Vec3(rightX, up, forward)
+    }
+
+    private fun projectCamera(point: Vec3): ScreenPoint? {
+        if (point.z <= 0.15f) return null
+        val scale = focal / point.z
+        return ScreenPoint(w / 2f + point.x * scale, h / 2f - point.y * scale, point.z, scale)
+    }
+
+    private fun project(point: Vec3): ScreenPoint? = projectCamera(cameraSpace(point))
+
+    private fun drawWorldLine(canvas: Canvas, start: Vec3, end: Vec3, color: Int, width: Float) {
+        var a = cameraSpace(start)
+        var b = cameraSpace(end)
+        val near = 0.15f
+        if (a.z < near && b.z < near) return
+        if (a.z < near) {
+            val t = (near - a.z) / (b.z - a.z)
+            a = Vec3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, near)
+        } else if (b.z < near) {
+            val t = (near - b.z) / (a.z - b.z)
+            b = Vec3(b.x + (a.x - b.x) * t, b.y + (a.y - b.y) * t, near)
+        }
+        val pa = projectCamera(a) ?: return
+        val pb = projectCamera(b) ?: return
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = width
+        paint.color = color
+        canvas.drawLine(pa.x, pa.y, pb.x, pb.y, paint)
+    }
+
+    private fun drawGame(canvas: Canvas) {
+        canvas.drawColor(Color.rgb(12, 16, 14))
+
+        val shake = (1f - moveAmount) * 0.7f + recoil * 2.5f
+        canvas.save()
+        canvas.translate(sin(clock * 17f) * shake, cos(clock * 13f) * shake)
+        drawWorld(canvas)
+        if (tracerTimer > 0f) {
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 2f
+            paint.color = Color.argb(190, 255, 220, 120)
+            canvas.drawLine(w * 0.58f, h * 0.72f, w / 2f, h / 2f, paint)
+        }
+        drawWeapon3D(canvas)
+        canvas.restore()
+        drawBodycam(canvas)
+        if (paused) drawPaused(canvas)
+    }
+
+    private fun drawGround(canvas: Canvas) {
+        for (value in -30..30 step 5) {
+            drawWorldLine(canvas, Vec3(value.toFloat(), 0f, -30f), Vec3(value.toFloat(), 0f, 30f),
+                Color.argb(45, 130, 155, 125), 1f)
+            drawWorldLine(canvas, Vec3(-30f, 0f, value.toFloat()), Vec3(30f, 0f, value.toFloat()),
+                Color.argb(45, 130, 155, 125), 1f)
+        }
+    }
+
+    private fun drawWorld(canvas: Canvas) {
+        val faces = ArrayList<Face3D>(worldFaces.size)
+        faces.addAll(worldFaces)
+        for (bot in bots) {
+            if (!bot.dead || bot.deadTimer < 4f) addBotFaces(faces, bot)
+        }
+        drawFaces(canvas, faces)
+        for (bot in bots) drawBotHealth(canvas, bot)
+    }
+
+    private fun drawFaces(canvas: Canvas, faces: List<Face3D>) {
+        val renderList = ArrayList<DrawFace>(faces.size)
+        val cameraPosition = playerPos + Vec3(0f, 1.55f, 0f)
+        for (face in faces) {
+            val center = face.points.fold(Vec3(0f, 0f, 0f)) { sum, point -> sum + point } *
+                (1f / face.points.size)
+            if (face.normal.dot(cameraPosition - center) <= 0f) continue
+            val clipped = clipNear(face.points.map { cameraSpace(it) }, 0.15f)
+            if (clipped.size < 3) continue
+            val points = ArrayList<ScreenPoint>(clipped.size)
+            var depth = 0f
+            var valid = true
+            for (point in clipped) {
+                val projected = projectCamera(point)
+                if (projected == null) {
+                    valid = false
+                    break
+                }
+                points.add(projected)
+                depth += point.z
+            }
+            if (!valid || points.size < 3) continue
+            depth /= clipped.size
+            val diffuse = max(0f, face.normal.dot(LIGHT_DIR))
+            val brightness = 0.48f + diffuse * 0.52f
+            var color = if (face.emissive) face.color else shade(face.color, brightness)
+            if (!face.emissive) {
+                val fog = (depth / 38f).coerceIn(0f, 0.55f)
+                color = blend(color, Color.rgb(28, 34, 30), fog)
+            }
+            renderList.add(DrawFace(depth, points, color))
+        }
+        renderList.sortByDescending { it.depth }
+        for (face in renderList) {
+            val path = Path()
+            face.points.forEachIndexed { index, point ->
+                if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+            }
+            path.close()
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            paint.color = face.color
+            canvas.drawPath(path, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 0.6f
+            paint.color = shade(face.color, 0.82f)
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    private fun clipNear(points: List<Vec3>, near: Float): List<Vec3> {
+        val result = ArrayList<Vec3>()
+        if (points.isEmpty()) return result
+        for (index in points.indices) {
+            val current = points[index]
+            val previous = points[(index + points.size - 1) % points.size]
+            val currentInside = current.z >= near
+            val previousInside = previous.z >= near
+            if (currentInside != previousInside) {
+                val t = (near - previous.z) / (current.z - previous.z)
+                result.add(Vec3(
+                    previous.x + (current.x - previous.x) * t,
+                    previous.y + (current.y - previous.y) * t,
+                    near
+                ))
+            }
+            if (currentInside) result.add(current)
+        }
+        return result
+    }
+
+    private fun blend(start: Int, end: Int, t: Float): Int {
+        val red = (Color.red(start) + (Color.red(end) - Color.red(start)) * t)
+            .toInt().coerceIn(0, 255)
+        val green = (Color.green(start) + (Color.green(end) - Color.green(start)) * t)
+            .toInt().coerceIn(0, 255)
+        val blue = (Color.blue(start) + (Color.blue(end) - Color.blue(start)) * t)
+            .toInt().coerceIn(0, 255)
+        return Color.rgb(red, green, blue)
+    }
+
+    private fun addBotFaces(faces: MutableList<Face3D>, bot: Bot) {
+        val forward = Vec3(sin(bot.yaw), 0f, cos(bot.yaw))
+        val right = Vec3(cos(bot.yaw), 0f, -sin(bot.yaw))
+        val up = Vec3(0f, 1f, 0f)
+        if (bot.dead) {
+            addBox(faces, bot.pos + Vec3(0f, 0.12f, 0f), Vec3(0.85f, 0.24f, 0.55f),
+                Color.rgb(30, 34, 31), right, up, forward)
+            return
+        }
+        val width = bot.model.width
+        val height = bot.model.height
+        val swing = if (bot.moving) sin(bot.walkPhase) * 0.32f else 0f
+        val hip = bot.pos + Vec3(0f, height * 0.48f, 0f)
+        val shoulder = bot.pos + Vec3(0f, height * 0.82f, 0f)
+        val head = bot.pos + Vec3(0f, height * 0.94f, 0f)
+        val hipLeft = hip + right * (width * 0.18f)
+        val hipRight = hip - right * (width * 0.18f)
+        val footLeft = bot.pos + right * (width * 0.18f) + forward * swing + Vec3(0f, 0.05f, 0f)
+        val footRight = bot.pos - right * (width * 0.18f) - forward * swing + Vec3(0f, 0.05f, 0f)
+        val kneeLeft = (hipLeft + footLeft) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val kneeRight = (hipRight + footRight) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val dark = shade(bot.color, 0.55f)
+        val skin = Color.rgb(201, 142, 104)
+        addBeam(faces, hipLeft, kneeLeft, 0.16f, dark)
+        addBeam(faces, kneeLeft, footLeft, 0.16f, dark)
+        addBeam(faces, hipRight, kneeRight, 0.16f, dark)
+        addBeam(faces, kneeRight, footRight, 0.16f, dark)
+        addBox(faces, hip, Vec3(width * 0.82f, 0.22f, width * 0.52f), dark, right, up, forward)
+        addBox(faces, (hip + shoulder) * 0.5f,
+            Vec3(width, height * 0.34f, width * 0.58f), bot.color, right, up, forward)
+        if (bot.model == BotModel.HEAVY) {
+            addBox(faces, (hip + shoulder) * 0.5f + forward * 0.04f,
+                Vec3(width * 0.88f, height * 0.22f, width * 0.66f), dark, right, up, forward)
+        }
+        val shoulderLeft = shoulder + right * (width * 0.55f)
+        val shoulderRight = shoulder - right * (width * 0.55f)
+        val handLeft = shoulderLeft + forward * (0.25f - swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        val handRight = shoulderRight + forward * (0.25f + swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        addBeam(faces, shoulderLeft, handLeft, 0.14f, bot.color)
+        addBeam(faces, shoulderRight, handRight, 0.14f, bot.color)
+        addBox(faces, handLeft, Vec3(0.12f, 0.12f, 0.12f), skin, right, up, forward)
+        addBox(faces, handRight, Vec3(0.12f, 0.12f, 0.12f), skin, right, up, forward)
+        addBox(faces, head, Vec3(0.28f, 0.28f, 0.28f), skin, right, up, forward)
+        when (bot.model) {
+            BotModel.SCOUT -> addBox(faces, head + Vec3(0f, 0.13f, 0f),
+                Vec3(0.32f, 0.08f, 0.32f), dark, right, up, forward)
+            BotModel.HEAVY -> addBox(faces, head + Vec3(0f, 0.10f, 0f),
+                Vec3(0.36f, 0.16f, 0.36f), dark, right, up, forward)
+            BotModel.RANGER -> addBox(faces, head + Vec3(0f, 0.12f, 0f),
+                Vec3(0.32f, 0.10f, 0.32f), dark, right, up, forward)
+        }
+        val metal = Color.rgb(28, 31, 29)
+        addBeam(faces, handRight, handRight + forward * 0.72f + Vec3(0f, 0.04f, 0f), 0.08f, metal)
+        addBox(faces, handRight - forward * 0.12f, Vec3(0.12f, 0.16f, 0.28f), metal, right, up, forward)
+    }
+
+    private fun drawBotHealth(canvas: Canvas, bot: Bot) {
+        if (bot.dead || bot.health >= 100f) return
+        project(bot.pos + Vec3(0f, bot.model.height * 1.18f, 0f))?.let { point ->
+            val barWidth = (0.65f * point.scale).coerceIn(12f, 100f)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(180, 0, 0, 0)
+            canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                point.x + barWidth / 2f, point.y + 4f, paint)
+            paint.color = if (bot.health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
+            canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                point.x - barWidth / 2f + barWidth * (bot.health / 100f), point.y + 4f, paint)
+        }
+    }
+
+    private fun shade(color: Int, factor: Float): Int {
+        return Color.rgb(
+            (Color.red(color) * factor).toInt().coerceIn(0, 255),
+            (Color.green(color) * factor).toInt().coerceIn(0, 255),
+            (Color.blue(color) * factor).toInt().coerceIn(0, 255)
+        )
+    }
+
+    private fun drawTree(canvas: Canvas, tree: Tree) {
+        val base = project(tree.pos) ?: return
+        val trunkTop = project(tree.pos + Vec3(0f, tree.height * 0.68f, 0f)) ?: return
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = (0.24f * base.scale).coerceIn(2f, 42f)
+        paint.color = Color.rgb(74, 57, 39)
+        canvas.drawLine(base.x, base.y, trunkTop.x, trunkTop.y, paint)
+
+        val center = project(tree.pos + Vec3(0f, tree.height * 0.76f, 0f)) ?: return
+        val radius = (tree.radius * center.scale).coerceIn(4f, 320f)
+        paint.style = Paint.Style.FILL
+        if (tree.pine) {
+            val top = project(tree.pos + Vec3(0f, tree.height, 0f)) ?: return
+            val path = Path()
+            path.moveTo(top.x, top.y)
+            path.lineTo(center.x - radius, center.y + radius * 0.85f)
+            path.lineTo(center.x + radius, center.y + radius * 0.85f)
+            path.close()
+            paint.color = tree.tint
+            canvas.drawPath(path, paint)
+            paint.color = shade(tree.tint, 0.72f)
+            canvas.drawCircle(center.x + radius * 0.25f, center.y + radius * 0.25f, radius * 0.55f, paint)
+        } else {
+            paint.color = tree.tint
+            canvas.drawCircle(center.x, center.y, radius, paint)
+            paint.color = shade(tree.tint, 1.18f)
+            canvas.drawCircle(center.x - radius * 0.28f, center.y - radius * 0.25f, radius * 0.62f, paint)
+            paint.color = shade(tree.tint, 0.72f)
+            canvas.drawCircle(center.x + radius * 0.35f, center.y + radius * 0.20f, radius * 0.52f, paint)
+        }
+    }
+
+    private fun drawBot(canvas: Canvas, bot: Bot) {
+        if (bot.dead) {
+            val point = project(bot.pos + Vec3(0f, 0.12f, 0f)) ?: return
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(150, 25, 30, 25)
+            canvas.drawCircle(point.x, point.y, (0.65f * point.scale).coerceIn(3f, 90f), paint)
+            return
+        }
+        val center = project(bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f)) ?: return
+        val scale = center.scale
+        val forward = Vec3(sin(bot.yaw), 0f, cos(bot.yaw))
+        val right = Vec3(cos(bot.yaw), 0f, -sin(bot.yaw))
+        val width = bot.model.width
+        val height = bot.model.height
+        val swing = if (bot.moving) sin(bot.walkPhase) * 0.32f else 0f
+        val hip = bot.pos + Vec3(0f, height * 0.48f, 0f)
+        val shoulder = bot.pos + Vec3(0f, height * 0.82f, 0f)
+        val head = bot.pos + Vec3(0f, height * 0.94f, 0f)
+        val hipLeft = hip + right * (width * 0.18f)
+        val hipRight = hip - right * (width * 0.18f)
+        val footLeft = bot.pos + right * (width * 0.18f) + forward * swing + Vec3(0f, 0.05f, 0f)
+        val footRight = bot.pos - right * (width * 0.18f) - forward * swing + Vec3(0f, 0.05f, 0f)
+        val kneeLeft = (hipLeft + footLeft) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val kneeRight = (hipRight + footRight) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val limbWidth = (0.16f * scale).coerceIn(2f, 48f)
+        val dark = shade(bot.color, 0.55f)
+        drawWorldLine(canvas, hipLeft, kneeLeft, dark, limbWidth)
+        drawWorldLine(canvas, kneeLeft, footLeft, dark, limbWidth)
+        drawWorldLine(canvas, hipRight, kneeRight, dark, limbWidth)
+        drawWorldLine(canvas, kneeRight, footRight, dark, limbWidth)
+        drawWorldLine(canvas, hip, shoulder, bot.color, (width * scale).coerceIn(4f, 90f))
+        if (bot.model == BotModel.HEAVY) {
+            drawWorldLine(canvas, hip + Vec3(0f, 0.10f, 0f), shoulder, shade(bot.color, 0.65f),
+                (width * 0.72f * scale).coerceIn(3f, 70f))
+        }
+
+        val shoulderLeft = shoulder + right * (width * 0.55f)
+        val shoulderRight = shoulder - right * (width * 0.55f)
+        val handLeft = shoulderLeft + forward * (0.25f - swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        val handRight = shoulderRight + forward * (0.25f + swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        drawWorldLine(canvas, shoulderLeft, handLeft, bot.color, limbWidth)
+        drawWorldLine(canvas, shoulderRight, handRight, bot.color, limbWidth)
+        val skin = Color.rgb(201, 142, 104)
+        project(handLeft)?.let { point ->
+            paint.style = Paint.Style.FILL
+            paint.color = skin
+            canvas.drawCircle(point.x, point.y, (0.075f * point.scale).coerceIn(1f, 24f), paint)
+        }
+        project(handRight)?.let { point ->
+            paint.style = Paint.Style.FILL
+            paint.color = skin
+            canvas.drawCircle(point.x, point.y, (0.075f * point.scale).coerceIn(1f, 24f), paint)
+        }
+        drawWorldLine(canvas, handRight, handRight + forward * 0.72f + Vec3(0f, 0.04f, 0f),
+            Color.rgb(28, 31, 29), (0.08f * scale).coerceIn(1f, 24f))
+
+        project(head)?.let { point ->
+            paint.style = Paint.Style.FILL
+            paint.color = skin
+            canvas.drawCircle(point.x, point.y, (0.15f * point.scale).coerceIn(2f, 45f), paint)
+            paint.color = dark
+            if (bot.model == BotModel.SCOUT) {
+                canvas.drawRect(point.x - point.scale * 0.17f, point.y - point.scale * 0.17f,
+                    point.x + point.scale * 0.17f, point.y - point.scale * 0.06f, paint)
+            } else {
+                canvas.drawCircle(point.x, point.y - point.scale * 0.05f, point.scale * 0.16f, paint)
+            }
+        }
+        if (bot.health < 100f) {
+            project(head + Vec3(0f, 0.32f, 0f))?.let { point ->
+                val barWidth = (0.65f * point.scale).coerceIn(12f, 100f)
+                paint.style = Paint.Style.FILL
+                paint.color = Color.argb(180, 0, 0, 0)
+                canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                    point.x + barWidth / 2f, point.y + 4f, paint)
+                paint.color = if (bot.health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
+                canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                    point.x - barWidth / 2f + barWidth * (bot.health / 100f), point.y + 4f, paint)
+            }
+        }
+    }
+
+    private fun drawWeapon3D(canvas: Canvas) {
+        val forward = Vec3(
+            sin(yaw) * cos(pitch),
+            sin(pitch),
+            cos(yaw) * cos(pitch)
+        ).normalized()
+        val right = Vec3(cos(yaw), 0f, -sin(yaw))
+        val up = forward.cross(right).normalized()
+        val camera = playerPos + Vec3(0f, 1.55f, 0f)
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
+        val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
+        val bobRight = sin(walkPhase) * 0.018f * moveAmount
+        val bobUp = abs(cos(walkPhase)) * 0.012f * moveAmount + sin(clock * 2f) * 0.002f
+        var gunForward = (forward + up * 0.16f - right * 0.16f).normalized()
+        var gunRight = up.cross(gunForward).normalized()
+        var gunUp = gunForward.cross(gunRight).normalized()
+        if (reloadArc > 0f) {
+            gunForward = (gunForward * cos(reloadArc * 0.55f) - gunUp * sin(reloadArc * 0.55f)).normalized()
+            gunRight = up.cross(gunForward).normalized()
+            gunUp = gunForward.cross(gunRight).normalized()
+        }
+        val center = camera +
+            right * (0.30f + bobRight + reloadArc * 0.04f) +
+            up * (-0.04f + bobUp - reloadArc * 0.14f) +
+            forward * (0.85f - recoil * 0.07f)
+        val faces = ArrayList<Face3D>()
+        val sleeve = CHARACTER_COLORS[selectedColor]
+        val skin = Color.rgb(201, 142, 104)
+        val metal = Color.rgb(48, 53, 50)
+        val dark = Color.rgb(28, 31, 29)
+        val rightHand = center + gunRight * 0.06f - gunUp * 0.07f - gunForward * 0.06f
+        val leftHand = center - gunRight * 0.06f - gunUp * 0.02f + gunForward * 0.28f
+        val rightElbow = camera + right * 0.52f - up * 0.45f + forward * 0.35f
+        val leftElbow = camera + right * 0.42f - up * 0.45f + forward * 0.35f
+        addBeam(faces, rightElbow, rightHand, 0.11f, shade(sleeve, 0.72f))
+        addBeam(faces, leftElbow, leftHand, 0.10f, shade(sleeve, 0.72f))
+        addBeam(faces, rightElbow + up * 0.03f, rightHand + up * 0.02f, 0.075f, sleeve)
+        addBeam(faces, leftElbow + up * 0.03f, leftHand + up * 0.02f, 0.07f, sleeve)
+        addBox(faces, center - gunForward * 0.28f - gunUp * 0.01f,
+            Vec3(0.11f, 0.13f, 0.30f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center, Vec3(0.12f, 0.14f, 0.42f), metal, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunForward * 0.34f, Vec3(0.10f, 0.11f, 0.30f),
+            Color.rgb(56, 63, 58), gunRight, gunUp, gunForward)
+        addBeam(faces, center + gunForward * 0.48f, center + gunForward * 0.88f,
+            0.035f, Color.rgb(70, 75, 71))
+        addBox(faces, center + gunForward * 0.90f, Vec3(0.05f, 0.05f, 0.08f),
+            dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * (0.14f + reloadArc * 0.12f) - gunForward * 0.03f,
+            Vec3(0.09f, 0.20f, 0.12f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * 0.13f + gunForward * 0.10f,
+            Vec3(0.08f, 0.17f, 0.10f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunUp * 0.11f + gunForward * 0.05f,
+            Vec3(0.06f, 0.06f, 0.16f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, leftHand, Vec3(0.10f, 0.10f, 0.12f), skin, gunRight, gunUp, gunForward)
+        addBox(faces, rightHand, Vec3(0.10f, 0.10f, 0.12f), skin, gunRight, gunUp, gunForward)
+        if (muzzleFlash > 0f) {
+            addBox(faces, center + gunForward * 0.96f, Vec3(0.10f, 0.10f, 0.10f),
+                Color.rgb(255, 220, 110), gunRight, gunUp, gunForward, emissive = true)
+        }
+        drawFaces(canvas, faces)
+    }
+
+    private fun drawWeapon(canvas: Canvas) {
+        val s = min(w, h) / 500f
+        val bobX = sin(walkPhase) * 8f * moveAmount * s
+        val bobY = abs(cos(walkPhase)) * 6f * moveAmount * s + sin(clock * 2f) * 1.5f * s
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
+        val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
+        canvas.save()
+        canvas.translate(w * 0.61f + bobX + recoil * 8f * s,
+            h * 0.80f + bobY + recoil * 10f * s + reloadArc * 75f * s)
+        canvas.rotate(18f + recoil * 5f + reloadArc * 32f)
+        canvas.scale(s, s)
+
+        val sleeve = CHARACTER_COLORS[selectedColor]
+        val skin = Color.rgb(201, 142, 104)
+        val armWidth = 25f + selectedModel.width * 12f
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = armWidth
+        paint.color = shade(sleeve, 0.72f)
+        canvas.drawLine(190f, 170f, -105f, 18f, paint)
+        canvas.drawLine(190f, 170f, 58f, 48f, paint)
+        paint.color = sleeve
+        paint.strokeWidth = armWidth * 0.72f
+        canvas.drawLine(160f, 145f, -105f, 18f, paint)
+        canvas.drawLine(160f, 145f, 58f, 48f, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(40, 45, 42)
+        val stock = Path()
+        stock.moveTo(72f, -18f)
+        stock.lineTo(158f, -8f)
+        stock.lineTo(170f, 34f)
+        stock.lineTo(88f, 30f)
+        stock.close()
+        canvas.drawPath(stock, paint)
+        paint.shader = LinearGradient(-42f, -27f, 92f, 28f,
+            intArrayOf(Color.rgb(82, 88, 82), Color.rgb(28, 32, 30)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(-42f, -27f, 92f, 28f, 6f, 6f, paint)
+        paint.shader = null
+        paint.color = Color.rgb(70, 75, 71)
+        canvas.drawRect(-224f, -10f, -38f, 6f, paint)
+        paint.color = Color.rgb(125, 130, 122)
+        canvas.drawRect(-224f, -10f, -38f, -7f, paint)
+        paint.shader = LinearGradient(-154f, -22f, -42f, 22f,
+            intArrayOf(Color.rgb(82, 91, 83), Color.rgb(35, 40, 36)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRoundRect(-154f, -22f, -42f, 22f, 5f, 5f, paint)
+        paint.shader = null
+        paint.color = Color.rgb(31, 35, 32)
+        canvas.drawRect(-142f, -17f, -54f, -11f, paint)
+        canvas.drawRect(-142f, 11f, -54f, 17f, paint)
+        canvas.drawRoundRect(-88f, -43f, -48f, -22f, 3f, 3f, paint)
+        canvas.drawRect(-76f, -52f, -60f, -40f, paint)
+
+        val magazineDrop = reloadArc * 45f
+        paint.color = Color.rgb(35, 39, 36)
+        val magazine = Path()
+        magazine.moveTo(-12f, 20f + magazineDrop)
+        magazine.lineTo(32f, 20f + magazineDrop)
+        magazine.lineTo(24f, 84f + magazineDrop)
+        magazine.lineTo(-16f, 74f + magazineDrop)
+        magazine.close()
+        canvas.drawPath(magazine, paint)
+        val grip = Path()
+        grip.moveTo(44f, 20f)
+        grip.lineTo(76f, 20f)
+        grip.lineTo(66f, 78f)
+        grip.lineTo(40f, 70f)
+        grip.close()
+        canvas.drawPath(grip, paint)
+
+        paint.style = Paint.Style.FILL
+        paint.color = skin
+        canvas.drawRoundRect(-126f, -4f, -70f, 30f, 12f, 12f, paint)
+        canvas.drawRoundRect(36f, 30f, 82f, 66f, 12f, 12f, paint)
+        paint.color = shade(skin, 0.82f)
+        for (i in 0..3) {
+            canvas.drawRoundRect(-119f + i * 13f, 2f, -111f + i * 13f, 25f, 4f, 4f, paint)
+            canvas.drawRoundRect(43f + i * 10f, 36f, 50f + i * 10f, 59f, 4f, 4f, paint)
+        }
+
+        if (muzzleFlash > 0f) {
+            paint.color = Color.argb(230, 255, 220, 110)
+            val flash = Path()
+            flash.moveTo(-224f, -5f)
+            flash.lineTo(-260f, -28f)
+            flash.lineTo(-250f, -5f)
+            flash.lineTo(-275f, 8f)
+            flash.lineTo(-245f, 12f)
+            flash.lineTo(-260f, 35f)
+            flash.close()
+            canvas.drawPath(flash, paint)
+            paint.color = Color.WHITE
+            canvas.drawCircle(-235f, -5f, 10f, paint)
+        }
+        canvas.restore()
+    }
+
+    private fun drawBodycam(canvas: Canvas) {
+        val s = min(w, h)
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 1f
+        paint.color = Color.argb(18, 0, 0, 0)
+        for (y in 0 until h.toInt() step 4) canvas.drawLine(0f, y.toFloat(), w, y.toFloat(), paint)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(20, 255, 255, 255)
+        repeat(55) {
+            val x = random.nextFloat() * w
+            val y = random.nextFloat() * h
+            canvas.drawRect(x, y, x + 1.5f, y + 1.5f, paint)
+        }
+        paint.shader = RadialGradient(w / 2f, h / 2f, max(w, h) * 0.72f,
+            intArrayOf(Color.TRANSPARENT, Color.argb(125, 0, 0, 0)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = null
+
+        val blink = (clock * 2f) % 1f < 0.55f
+        if (blink) {
+            paint.color = Color.rgb(255, 70, 60)
+            canvas.drawCircle(s * 0.045f, s * 0.065f, s * 0.012f, paint)
+        }
+        val totalSeconds = elapsed.toInt()
+        val minutes = (totalSeconds / 60).toString().padStart(2, '0')
+        val seconds = (totalSeconds % 60).toString().padStart(2, '0')
+        label(canvas, "REC  $minutes:$seconds", s * 0.07f, s * 0.075f, s * 0.038f,
+            Color.WHITE, bold = true)
+        label(canvas, "BAT 87%  LTE", w - s * 0.04f, s * 0.065f, s * 0.032f,
+            Color.WHITE, Paint.Align.RIGHT)
+        label(canvas, "SCORE $score", w / 2f, s * 0.065f, s * 0.035f,
+            Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
+
+        val crossColor = if (hitMarker > 0f) Color.rgb(255, 220, 90) else Color.argb(210, 255, 255, 255)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f
+        paint.color = crossColor
+        canvas.drawCircle(w / 2f, h / 2f, s * 0.018f, paint)
+        canvas.drawLine(w / 2f - s * 0.035f, h / 2f, w / 2f - s * 0.012f, h / 2f, paint)
+        canvas.drawLine(w / 2f + s * 0.012f, h / 2f, w / 2f + s * 0.035f, h / 2f, paint)
+        canvas.drawLine(w / 2f, h / 2f - s * 0.035f, w / 2f, h / 2f - s * 0.012f, paint)
+        canvas.drawLine(w / 2f, h / 2f + s * 0.012f, w / 2f, h / 2f + s * 0.035f, paint)
+
+        val healthWidth = w * 0.19f
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(150, 0, 0, 0)
+        canvas.drawRect(s * 0.04f, h * 0.16f, s * 0.04f + healthWidth, h * 0.16f + s * 0.025f, paint)
+        paint.color = if (health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
+        canvas.drawRect(s * 0.04f, h * 0.16f,
+            s * 0.04f + healthWidth * (health / 100f), h * 0.16f + s * 0.025f, paint)
+        label(canvas, "HEALTH ${health.toInt()}", s * 0.04f, h * 0.16f - s * 0.015f,
+            s * 0.03f, Color.WHITE, bold = true)
+        label(canvas, "$ammo / 30", w - s * 0.04f, h * 0.43f, s * 0.055f,
+            Color.WHITE, Paint.Align.RIGHT, true)
+        label(canvas, selectedModel.label, w - s * 0.04f, h * 0.48f, s * 0.027f,
+            Color.rgb(190, 205, 194), Paint.Align.RIGHT)
+
+        drawControlButton(canvas, forwardButton, "▲")
+        drawControlButton(canvas, backButton, "▼")
+        drawControlButton(canvas, leftButton, "◀")
+        drawControlButton(canvas, rightButton, "▶")
+        drawControlButton(canvas, fireButton, "FIRE", true)
+        drawControlButton(canvas, reloadButton, "R")
+        drawControlButton(canvas, pauseButton, if (paused) "▶" else "II")
+
+        if (damageFlash > 0f) {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb((damageFlash * 85f).toInt(), 255, 30, 25)
+            canvas.drawRect(0f, 0f, w, h, paint)
+        }
+    }
+
+    private fun drawControlButton(canvas: Canvas, rect: RectF, value: String, accent: Boolean = false) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = if (accent) Color.argb(110, 156, 255, 87) else Color.argb(85, 10, 15, 12)
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f
+        paint.color = if (accent) Color.rgb(156, 255, 87) else Color.argb(120, 210, 220, 205)
+        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        label(canvas, value, rect.centerX(), rect.centerY() + min(w, h) * 0.014f,
+            min(w, h) * 0.042f, Color.WHITE, Paint.Align.CENTER, true)
+    }
+
+    private fun drawPaused(canvas: Canvas) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(175, 0, 0, 0)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        label(canvas, "PAUSED", w / 2f, h * 0.45f, min(w, h) * 0.10f,
+            Color.WHITE, Paint.Align.CENTER, true)
+        label(canvas, "Нажмите II для продолжения", w / 2f, h * 0.55f, min(w, h) * 0.04f,
+            Color.rgb(190, 205, 194), Paint.Align.CENTER)
+    }
+
+    private fun drawGameOver(canvas: Canvas) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(190, 0, 0, 0)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        val s = min(w, h)
+        label(canvas, "СМЕНА ЗАВЕРШЕНА", w / 2f, h * 0.30f, s * 0.085f,
+            Color.rgb(255, 110, 85), Paint.Align.CENTER, true)
+        label(canvas, "SCORE $score", w / 2f, h * 0.45f, s * 0.06f,
+            Color.WHITE, Paint.Align.CENTER, true)
+        drawButton(canvas, restartButton, "ЕЩЁ РАЗ", true)
+        drawButton(canvas, menuButton, "МЕНЮ")
+    }
+}

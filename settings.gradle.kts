@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Upgrade2048"
+rootProject.name = "BodycamForest"
 include(":app")

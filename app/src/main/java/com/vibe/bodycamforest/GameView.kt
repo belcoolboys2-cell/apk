@@ -28,6 +28,11 @@ private data class Vec3(val x: Float, val y: Float, val z: Float) {
     operator fun times(scale: Float) = Vec3(x * scale, y * scale, z * scale)
     fun length() = sqrt(x * x + y * y + z * z)
     fun dot(other: Vec3) = x * other.x + y * other.y + z * other.z
+    fun cross(other: Vec3) = Vec3(
+        y * other.z - z * other.y,
+        z * other.x - x * other.z,
+        x * other.y - y * other.x
+    )
     fun normalized(): Vec3 {
         val value = length()
         return if (value > 0.0001f) this * (1f / value) else Vec3(0f, 0f, 1f)
@@ -71,6 +76,32 @@ private data class RenderItem(
     val bot: Bot? = null
 )
 
+private data class Face3D(
+    val points: List<Vec3>,
+    val normal: Vec3,
+    val color: Int,
+    val emissive: Boolean = false
+)
+
+private data class DrawFace(
+    val depth: Float,
+    val points: List<ScreenPoint>,
+    val color: Int
+)
+
+private data class BoxFace(val indices: List<Int>, val normal: Vec3)
+
+private val BOX_FACES = listOf(
+    BoxFace(listOf(4, 5, 6, 7), Vec3(0f, 0f, 1f)),
+    BoxFace(listOf(1, 0, 3, 2), Vec3(0f, 0f, -1f)),
+    BoxFace(listOf(5, 1, 2, 6), Vec3(1f, 0f, 0f)),
+    BoxFace(listOf(0, 4, 7, 3), Vec3(-1f, 0f, 0f)),
+    BoxFace(listOf(3, 7, 6, 2), Vec3(0f, 1f, 0f)),
+    BoxFace(listOf(0, 1, 5, 4), Vec3(0f, -1f, 0f))
+)
+
+private val LIGHT_DIR = Vec3(-0.35f, 0.85f, 0.25f).normalized()
+
 private const val PI_F = 3.1415927f
 
 private val CHARACTER_COLORS = intArrayOf(
@@ -91,6 +122,8 @@ class GameView(context: Context) : View(context) {
     private val random = Random.Default
     private val trees = ArrayList<Tree>()
     private val bots = ArrayList<Bot>()
+    private val worldFaces = ArrayList<Face3D>()
+    private val obstacles = ArrayList<Vec3>()
     private val pointerActions = HashMap<Int, String>()
 
     private val modelButtons = Array(3) { RectF() }
@@ -362,7 +395,7 @@ class GameView(context: Context) : View(context) {
     private fun startGame() {
         screen = Screen.PLAY
         paused = false
-        playerPos = Vec3(0f, 0f, 0f)
+        playerPos = Vec3(0f, 0f, -24f)
         yaw = 0f
         pitch = 0f
         health = 100f
@@ -385,32 +418,13 @@ class GameView(context: Context) : View(context) {
     private fun generateWorld() {
         trees.clear()
         bots.clear()
-        val treeColors = intArrayOf(
-            Color.rgb(38, 83, 53),
-            Color.rgb(45, 99, 58),
-            Color.rgb(55, 105, 62),
-            Color.rgb(32, 72, 48)
-        )
-        repeat(90) {
-            var x: Float
-            var z: Float
-            do {
-                x = randomFloat(-30f, 30f)
-                z = randomFloat(-30f, 30f)
-            } while (x * x + z * z < 42f)
-            trees.add(Tree(
-                Vec3(x, 0f, z),
-                randomFloat(4.5f, 8.5f),
-                randomFloat(0.8f, 1.6f),
-                random.nextBoolean(),
-                treeColors[random.nextInt(treeColors.size)]
-            ))
-        }
+        worldFaces.clear()
+        obstacles.clear()
+        buildCorridor()
         repeat(9) {
-            val angle = randomFloat(0f, PI_F * 2f)
-            val distance = randomFloat(8f, 25f)
+            val angle = randomFloat(-PI_F, PI_F)
             bots.add(Bot(
-                Vec3(sin(angle) * distance, 0f, cos(angle) * distance),
+                Vec3(randomFloat(-2f, 2f), 0f, randomFloat(-15f, 25f)),
                 angle,
                 BotModel.values()[random.nextInt(3)],
                 CHARACTER_COLORS[random.nextInt(CHARACTER_COLORS.size)],
@@ -418,6 +432,126 @@ class GameView(context: Context) : View(context) {
                 wanderTimer = randomFloat(1f, 4f)
             ))
         }
+    }
+
+    private fun buildCorridor() {
+        val floorColors = intArrayOf(
+            Color.rgb(116, 82, 49),
+            Color.rgb(126, 89, 53),
+            Color.rgb(108, 75, 45),
+            Color.rgb(133, 94, 57)
+        )
+        val wallColors = intArrayOf(
+            Color.rgb(174, 132, 82),
+            Color.rgb(184, 142, 91),
+            Color.rgb(165, 123, 77),
+            Color.rgb(190, 148, 96)
+        )
+        val darkWood = Color.rgb(70, 45, 28)
+        val frameWood = Color.rgb(133, 91, 51)
+        var index = 0
+        for (z in -30..26 step 4) {
+            val centerZ = (z + 2).toFloat()
+            addBox(worldFaces, Vec3(0f, -0.08f, centerZ), Vec3(6f, 0.16f, 3.96f),
+                floorColors[index % floorColors.size])
+            addBox(worldFaces, Vec3(0f, 3.25f, centerZ), Vec3(6f, 0.12f, 3.96f),
+                Color.rgb(92, 72, 51))
+            index++
+        }
+        for (z in -30..27 step 3) {
+            val centerZ = (z + 1.5f).toFloat()
+            for (side in floatArrayOf(-1f, 1f)) {
+                val wallColor = wallColors[index % wallColors.size]
+                addBox(worldFaces, Vec3(side * 3.08f, 1.6f, centerZ),
+                    Vec3(0.16f, 3.2f, 2.96f), wallColor)
+                if (index % 2 == 0) {
+                    addBox(worldFaces, Vec3(side * 2.99f, 1.1f + (index % 3) * 0.45f, centerZ),
+                        Vec3(0.01f, 0.018f, 2.8f), shade(wallColor, 0.72f))
+                }
+                index++
+            }
+        }
+        for (z in -30..24 step 6) {
+            val centerZ = (z + 3f).toFloat()
+            for (side in floatArrayOf(-1f, 1f)) {
+                addBox(worldFaces, Vec3(side * 2.97f, 0.12f, centerZ),
+                    Vec3(0.08f, 0.24f, 5.96f), darkWood)
+            }
+            addBox(worldFaces, Vec3(0f, 3.02f, centerZ), Vec3(6f, 0.18f, 0.18f), darkWood)
+        }
+        for (doorZ in intArrayOf(-18, -6, 6, 18)) {
+            for (side in floatArrayOf(-1f, 1f)) {
+                val x = side * 2.96f
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ.toFloat()),
+                    Vec3(0.08f, 2.3f, 1.25f), Color.rgb(83, 54, 34))
+                addBox(worldFaces, Vec3(x, 2.35f, doorZ.toFloat()),
+                    Vec3(0.12f, 0.12f, 1.45f), frameWood)
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ - 0.68f),
+                    Vec3(0.12f, 2.3f, 0.12f), frameWood)
+                addBox(worldFaces, Vec3(x, 1.15f, doorZ + 0.68f),
+                    Vec3(0.12f, 2.3f, 0.12f), frameWood)
+                addBox(worldFaces, Vec3(side * 2.87f, 1.1f, doorZ + 0.42f),
+                    Vec3(0.06f, 0.06f, 0.18f), Color.rgb(170, 175, 165))
+            }
+        }
+        for (z in intArrayOf(-24, -12, 0, 12, 24)) {
+            addBox(worldFaces, Vec3(0f, 3.12f, z.toFloat()), Vec3(1.4f, 0.06f, 0.4f),
+                Color.rgb(255, 244, 200), emissive = true)
+        }
+        val crates = arrayOf(
+            Vec3(-2.1f, 0.45f, -10f), Vec3(2.1f, 0.45f, -2f),
+            Vec3(-2.1f, 0.45f, 10f), Vec3(2.1f, 0.45f, 20f)
+        )
+        for (crate in crates) {
+            obstacles.add(crate)
+            addBox(worldFaces, crate, Vec3(0.9f, 0.9f, 0.9f), Color.rgb(125, 87, 48))
+            addBox(worldFaces, crate + Vec3(0f, 0.48f, 0f), Vec3(0.94f, 0.06f, 0.94f), darkWood)
+        }
+        addBox(worldFaces, Vec3(0f, 1.6f, 30f), Vec3(6f, 3.2f, 0.2f), wallColors[1])
+        addBox(worldFaces, Vec3(0f, 1.6f, -30f), Vec3(6f, 3.2f, 0.2f), wallColors[2])
+    }
+
+    private fun addBox(
+        faces: MutableList<Face3D>,
+        center: Vec3,
+        size: Vec3,
+        color: Int,
+        right: Vec3 = Vec3(1f, 0f, 0f),
+        up: Vec3 = Vec3(0f, 1f, 0f),
+        forward: Vec3 = Vec3(0f, 0f, 1f),
+        emissive: Boolean = false
+    ) {
+        val hx = size.x * 0.5f
+        val hy = size.y * 0.5f
+        val hz = size.z * 0.5f
+        val local = arrayOf(
+            Vec3(-hx, -hy, -hz), Vec3(hx, -hy, -hz),
+            Vec3(hx, hy, -hz), Vec3(-hx, hy, -hz),
+            Vec3(-hx, -hy, hz), Vec3(hx, -hy, hz),
+            Vec3(hx, hy, hz), Vec3(-hx, hy, hz)
+        )
+        val world = local.map { center + right * it.x + up * it.y + forward * it.z }
+        for (face in BOX_FACES) {
+            val normal = (right * face.normal.x + up * face.normal.y + forward * face.normal.z).normalized()
+            faces.add(Face3D(face.indices.map { world[it] }, normal, color, emissive))
+        }
+    }
+
+    private fun addBeam(
+        faces: MutableList<Face3D>,
+        start: Vec3,
+        end: Vec3,
+        width: Float,
+        color: Int
+    ) {
+        val delta = end - start
+        val length = delta.length()
+        if (length < 0.001f) return
+        val forward = delta * (1f / length)
+        val reference = if (abs(forward.y) > 0.95f) Vec3(1f, 0f, 0f) else Vec3(0f, 1f, 0f)
+        val right = reference.cross(forward).normalized()
+        val up = forward.cross(right).normalized()
+        addBox(faces, (start + end) * 0.5f, Vec3(width, width, length), color, right, up, forward)
     }
 
     private fun step(dt: Float) {
@@ -461,12 +595,11 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun resolveCollision(next: Vec3): Vec3 {
-        val clamped = Vec3(next.x.coerceIn(-29f, 29f), 0f, next.z.coerceIn(-29f, 29f))
-        for (tree in trees) {
-            val dx = clamped.x - tree.pos.x
-            val dz = clamped.z - tree.pos.z
-            val radius = tree.radius + 0.45f
-            if (dx * dx + dz * dz < radius * radius) return playerPos
+        val clamped = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
+        for (obstacle in obstacles) {
+            val dx = clamped.x - obstacle.x
+            val dz = clamped.z - obstacle.z
+            if (dx * dx + dz * dz < 0.75f * 0.75f) return playerPos
         }
         return clamped
     }
@@ -506,7 +639,7 @@ class GameView(context: Context) : View(context) {
             bot.moving = speed > 0f
             if (bot.moving) {
                 val next = bot.pos + direction * (speed * dt)
-                bot.pos = Vec3(next.x.coerceIn(-29f, 29f), 0f, next.z.coerceIn(-29f, 29f))
+                bot.pos = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
                 bot.walkPhase += dt * speed * 5f
             }
         }
@@ -615,7 +748,7 @@ class GameView(context: Context) : View(context) {
         val s = min(w, h)
         label(canvas, "BODYCAM", w * 0.07f, h * 0.18f, s * 0.12f,
             Color.rgb(156, 255, 87), bold = true)
-        label(canvas, "FOREST SIMULATOR", w * 0.07f, h * 0.25f, s * 0.045f,
+        label(canvas, "WOODEN CORRIDOR", w * 0.07f, h * 0.25f, s * 0.045f,
             Color.rgb(190, 205, 194))
         label(canvas, "МОДЕЛЬ ПЕРСОНАЖА", w * 0.07f, h * 0.33f, s * 0.035f,
             Color.rgb(150, 165, 153), bold = true)
@@ -675,7 +808,7 @@ class GameView(context: Context) : View(context) {
             cx + width * 0.35f, baseY, paint)
         label(canvas, model.label, cx, baseY + s * 0.07f, s * 0.04f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
-        label(canvas, "Лесной патруль", cx, baseY + s * 0.12f, s * 0.03f,
+        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
             Color.rgb(190, 205, 194), Paint.Align.CENTER)
     }
 
@@ -723,19 +856,11 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawGame(canvas: Canvas) {
-        paint.shader = LinearGradient(0f, 0f, 0f, h * 0.60f,
-            intArrayOf(Color.rgb(74, 101, 105), Color.rgb(157, 174, 153)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-        paint.style = Paint.Style.FILL
-        canvas.drawRect(0f, 0f, w, h * 0.60f, paint)
-        paint.shader = LinearGradient(0f, h * 0.45f, 0f, h,
-            intArrayOf(Color.rgb(54, 70, 48), Color.rgb(24, 38, 27)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-        canvas.drawRect(0f, h * 0.45f, w, h, paint)
-        paint.shader = null
+        canvas.drawColor(Color.rgb(12, 16, 14))
 
         val shake = (1f - moveAmount) * 0.7f + recoil * 2.5f
         canvas.save()
         canvas.translate(sin(clock * 17f) * shake, cos(clock * 13f) * shake)
-        drawGround(canvas)
         drawWorld(canvas)
         if (tracerTimer > 0f) {
             paint.style = Paint.Style.STROKE
@@ -759,21 +884,163 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawWorld(canvas: Canvas) {
-        val items = ArrayList<RenderItem>(trees.size + bots.size)
-        for (tree in trees) {
-            val distance = (tree.pos - playerPos).length()
-            if (distance < 45f) items.add(RenderItem(distance, tree = tree))
-        }
+        val faces = ArrayList<Face3D>(worldFaces.size)
+        faces.addAll(worldFaces)
         for (bot in bots) {
-            val distance = (bot.pos - playerPos).length()
-            if (distance < 45f && (!bot.dead || bot.deadTimer < 4f)) {
-                items.add(RenderItem(distance, bot = bot))
-            }
+            if (!bot.dead || bot.deadTimer < 4f) addBotFaces(faces, bot)
         }
-        items.sortByDescending { it.distance }
-        for (item in items) {
-            item.tree?.let { drawTree(canvas, it) }
-            item.bot?.let { drawBot(canvas, it) }
+        drawFaces(canvas, faces)
+        for (bot in bots) drawBotHealth(canvas, bot)
+    }
+
+    private fun drawFaces(canvas: Canvas, faces: List<Face3D>) {
+        val renderList = ArrayList<DrawFace>(faces.size)
+        val cameraPosition = playerPos + Vec3(0f, 1.55f, 0f)
+        for (face in faces) {
+            val center = face.points.fold(Vec3(0f, 0f, 0f)) { sum, point -> sum + point } *
+                (1f / face.points.size)
+            if (face.normal.dot(cameraPosition - center) <= 0f) continue
+            val clipped = clipNear(face.points.map { cameraSpace(it) }, 0.15f)
+            if (clipped.size < 3) continue
+            val points = ArrayList<ScreenPoint>(clipped.size)
+            var depth = 0f
+            var valid = true
+            for (point in clipped) {
+                val projected = projectCamera(point)
+                if (projected == null) {
+                    valid = false
+                    break
+                }
+                points.add(projected)
+                depth += point.z
+            }
+            if (!valid || points.size < 3) continue
+            depth /= clipped.size
+            val diffuse = max(0f, face.normal.dot(LIGHT_DIR))
+            val brightness = 0.48f + diffuse * 0.52f
+            var color = if (face.emissive) face.color else shade(face.color, brightness)
+            if (!face.emissive) {
+                val fog = (depth / 38f).coerceIn(0f, 0.55f)
+                color = blend(color, Color.rgb(28, 34, 30), fog)
+            }
+            renderList.add(DrawFace(depth, points, color))
+        }
+        renderList.sortByDescending { it.depth }
+        for (face in renderList) {
+            val path = Path()
+            face.points.forEachIndexed { index, point ->
+                if (index == 0) path.moveTo(point.x, point.y) else path.lineTo(point.x, point.y)
+            }
+            path.close()
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            paint.color = face.color
+            canvas.drawPath(path, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 0.6f
+            paint.color = shade(face.color, 0.82f)
+            canvas.drawPath(path, paint)
+        }
+    }
+
+    private fun clipNear(points: List<Vec3>, near: Float): List<Vec3> {
+        val result = ArrayList<Vec3>()
+        if (points.isEmpty()) return result
+        for (index in points.indices) {
+            val current = points[index]
+            val previous = points[(index + points.size - 1) % points.size]
+            val currentInside = current.z >= near
+            val previousInside = previous.z >= near
+            if (currentInside != previousInside) {
+                val t = (near - previous.z) / (current.z - previous.z)
+                result.add(Vec3(
+                    previous.x + (current.x - previous.x) * t,
+                    previous.y + (current.y - previous.y) * t,
+                    near
+                ))
+            }
+            if (currentInside) result.add(current)
+        }
+        return result
+    }
+
+    private fun blend(start: Int, end: Int, t: Float): Int {
+        val red = (Color.red(start) + (Color.red(end) - Color.red(start)) * t)
+            .toInt().coerceIn(0, 255)
+        val green = (Color.green(start) + (Color.green(end) - Color.green(start)) * t)
+            .toInt().coerceIn(0, 255)
+        val blue = (Color.blue(start) + (Color.blue(end) - Color.blue(start)) * t)
+            .toInt().coerceIn(0, 255)
+        return Color.rgb(red, green, blue)
+    }
+
+    private fun addBotFaces(faces: MutableList<Face3D>, bot: Bot) {
+        val forward = Vec3(sin(bot.yaw), 0f, cos(bot.yaw))
+        val right = Vec3(cos(bot.yaw), 0f, -sin(bot.yaw))
+        val up = Vec3(0f, 1f, 0f)
+        if (bot.dead) {
+            addBox(faces, bot.pos + Vec3(0f, 0.12f, 0f), Vec3(0.85f, 0.24f, 0.55f),
+                Color.rgb(30, 34, 31), right, up, forward)
+            return
+        }
+        val width = bot.model.width
+        val height = bot.model.height
+        val swing = if (bot.moving) sin(bot.walkPhase) * 0.32f else 0f
+        val hip = bot.pos + Vec3(0f, height * 0.48f, 0f)
+        val shoulder = bot.pos + Vec3(0f, height * 0.82f, 0f)
+        val head = bot.pos + Vec3(0f, height * 0.94f, 0f)
+        val hipLeft = hip + right * (width * 0.18f)
+        val hipRight = hip - right * (width * 0.18f)
+        val footLeft = bot.pos + right * (width * 0.18f) + forward * swing + Vec3(0f, 0.05f, 0f)
+        val footRight = bot.pos - right * (width * 0.18f) - forward * swing + Vec3(0f, 0.05f, 0f)
+        val kneeLeft = (hipLeft + footLeft) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val kneeRight = (hipRight + footRight) * 0.5f + Vec3(0f, 0.06f, 0f)
+        val dark = shade(bot.color, 0.55f)
+        val skin = Color.rgb(201, 142, 104)
+        addBeam(faces, hipLeft, kneeLeft, 0.16f, dark)
+        addBeam(faces, kneeLeft, footLeft, 0.16f, dark)
+        addBeam(faces, hipRight, kneeRight, 0.16f, dark)
+        addBeam(faces, kneeRight, footRight, 0.16f, dark)
+        addBox(faces, hip, Vec3(width * 0.82f, 0.22f, width * 0.52f), dark, right, up, forward)
+        addBox(faces, (hip + shoulder) * 0.5f,
+            Vec3(width, height * 0.34f, width * 0.58f), bot.color, right, up, forward)
+        if (bot.model == BotModel.HEAVY) {
+            addBox(faces, (hip + shoulder) * 0.5f + forward * 0.04f,
+                Vec3(width * 0.88f, height * 0.22f, width * 0.66f), dark, right, up, forward)
+        }
+        val shoulderLeft = shoulder + right * (width * 0.55f)
+        val shoulderRight = shoulder - right * (width * 0.55f)
+        val handLeft = shoulderLeft + forward * (0.25f - swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        val handRight = shoulderRight + forward * (0.25f + swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
+        addBeam(faces, shoulderLeft, handLeft, 0.14f, bot.color)
+        addBeam(faces, shoulderRight, handRight, 0.14f, bot.color)
+        addBox(faces, handLeft, Vec3(0.12f, 0.12f, 0.12f), skin, right, up, forward)
+        addBox(faces, handRight, Vec3(0.12f, 0.12f, 0.12f), skin, right, up, forward)
+        addBox(faces, head, Vec3(0.28f, 0.28f, 0.28f), skin, right, up, forward)
+        when (bot.model) {
+            BotModel.SCOUT -> addBox(faces, head + Vec3(0f, 0.13f, 0f),
+                Vec3(0.32f, 0.08f, 0.32f), dark, right, up, forward)
+            BotModel.HEAVY -> addBox(faces, head + Vec3(0f, 0.10f, 0f),
+                Vec3(0.36f, 0.16f, 0.36f), dark, right, up, forward)
+            BotModel.RANGER -> addBox(faces, head + Vec3(0f, 0.12f, 0f),
+                Vec3(0.32f, 0.10f, 0.32f), dark, right, up, forward)
+        }
+        val metal = Color.rgb(28, 31, 29)
+        addBeam(faces, handRight, handRight + forward * 0.72f + Vec3(0f, 0.04f, 0f), 0.08f, metal)
+        addBox(faces, handRight - forward * 0.12f, Vec3(0.12f, 0.16f, 0.28f), metal, right, up, forward)
+    }
+
+    private fun drawBotHealth(canvas: Canvas, bot: Bot) {
+        if (bot.dead || bot.health >= 100f) return
+        project(bot.pos + Vec3(0f, bot.model.height * 1.18f, 0f))?.let { point ->
+            val barWidth = (0.65f * point.scale).coerceIn(12f, 100f)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(180, 0, 0, 0)
+            canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                point.x + barWidth / 2f, point.y + 4f, paint)
+            paint.color = if (bot.health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
+            canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
+                point.x - barWidth / 2f + barWidth * (bot.health / 100f), point.y + 4f, paint)
         }
     }
 
@@ -935,12 +1202,20 @@ class GameView(context: Context) : View(context) {
         stock.lineTo(88f, 30f)
         stock.close()
         canvas.drawPath(stock, paint)
-        paint.color = Color.rgb(48, 53, 50)
+        paint.shader = LinearGradient(-42f, -27f, 92f, 28f,
+            intArrayOf(Color.rgb(82, 88, 82), Color.rgb(28, 32, 30)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRoundRect(-42f, -27f, 92f, 28f, 6f, 6f, paint)
+        paint.shader = null
         paint.color = Color.rgb(70, 75, 71)
         canvas.drawRect(-224f, -10f, -38f, 6f, paint)
-        paint.color = Color.rgb(56, 63, 58)
+        paint.color = Color.rgb(125, 130, 122)
+        canvas.drawRect(-224f, -10f, -38f, -7f, paint)
+        paint.shader = LinearGradient(-154f, -22f, -42f, 22f,
+            intArrayOf(Color.rgb(82, 91, 83), Color.rgb(35, 40, 36)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRoundRect(-154f, -22f, -42f, 22f, 5f, 5f, paint)
+        paint.shader = null
         paint.color = Color.rgb(31, 35, 32)
         canvas.drawRect(-142f, -17f, -54f, -11f, paint)
         canvas.drawRect(-142f, 11f, -54f, 17f, paint)

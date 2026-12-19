@@ -774,7 +774,45 @@ class GameView(context: Context) : View(context) {
         drawButton(canvas, startButton, "НАЧАТЬ СМЕНУ", true)
         label(canvas, "Движение: панель слева  •  Камера: перетаскивание  •  Oгонь: FIRE  •  R: перезарядка",
             w * 0.07f, h * 0.96f, s * 0.027f, Color.rgb(150, 165, 153))
-        drawMenuCharacter(canvas)
+        drawMenuCharacter3D(canvas)
+    }
+
+    private fun drawMenuCharacter3D(canvas: Canvas) {
+        val oldPos = playerPos
+        val oldYaw = yaw
+        val oldPitch = pitch
+        val distance = (3.0f * w / h).coerceIn(4f, 12f)
+        try {
+            playerPos = Vec3(0f, 0f, -distance)
+            yaw = 0f
+            pitch = 0f
+            val bot = Bot(
+                Vec3(0f, 0f, 0f),
+                PI_F,
+                selectedModel,
+                CHARACTER_COLORS[selectedColor],
+                moving = true,
+                walkPhase = clock * 2f
+            )
+            val faces = ArrayList<Face3D>()
+            addBox(faces, Vec3(0f, -0.06f, 0f), Vec3(1.1f, 0.12f, 1.1f), Color.rgb(35, 42, 38))
+            addBotFaces(faces, bot)
+            canvas.save()
+            canvas.translate(w * 0.26f, -h * 0.12f)
+            drawFaces(canvas, faces)
+            canvas.restore()
+        } finally {
+            playerPos = oldPos
+            yaw = oldYaw
+            pitch = oldPitch
+        }
+        val s = min(w, h)
+        val cx = w * 0.76f
+        val baseY = h * 0.82f
+        label(canvas, selectedModel.label, cx, baseY + s * 0.07f, s * 0.04f,
+            Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
+        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
+            Color.rgb(190, 205, 194), Paint.Align.CENTER)
     }
 
     private fun drawMenuCharacter(canvas: Canvas) {
@@ -868,7 +906,7 @@ class GameView(context: Context) : View(context) {
             paint.color = Color.argb(190, 255, 220, 120)
             canvas.drawLine(w * 0.58f, h * 0.72f, w / 2f, h / 2f, paint)
         }
-        drawWeapon(canvas)
+        drawWeapon3D(canvas)
         canvas.restore()
         drawBodycam(canvas)
         if (paused) drawPaused(canvas)
@@ -1165,6 +1203,68 @@ class GameView(context: Context) : View(context) {
                     point.x - barWidth / 2f + barWidth * (bot.health / 100f), point.y + 4f, paint)
             }
         }
+    }
+
+    private fun drawWeapon3D(canvas: Canvas) {
+        val forward = Vec3(
+            sin(yaw) * cos(pitch),
+            sin(pitch),
+            cos(yaw) * cos(pitch)
+        ).normalized()
+        val right = Vec3(cos(yaw), 0f, -sin(yaw))
+        val up = forward.cross(right).normalized()
+        val camera = playerPos + Vec3(0f, 1.55f, 0f)
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
+        val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
+        val bobRight = sin(walkPhase) * 0.018f * moveAmount
+        val bobUp = abs(cos(walkPhase)) * 0.012f * moveAmount + sin(clock * 2f) * 0.002f
+        var gunForward = (forward + up * 0.16f - right * 0.16f).normalized()
+        var gunRight = up.cross(gunForward).normalized()
+        var gunUp = gunForward.cross(gunRight).normalized()
+        if (reloadArc > 0f) {
+            gunForward = (gunForward * cos(reloadArc * 0.55f) - gunUp * sin(reloadArc * 0.55f)).normalized()
+            gunRight = up.cross(gunForward).normalized()
+            gunUp = gunForward.cross(gunRight).normalized()
+        }
+        val center = camera +
+            right * (0.30f + bobRight + reloadArc * 0.04f) +
+            up * (-0.04f + bobUp - reloadArc * 0.14f) +
+            forward * (0.85f - recoil * 0.07f)
+        val faces = ArrayList<Face3D>()
+        val sleeve = CHARACTER_COLORS[selectedColor]
+        val skin = Color.rgb(201, 142, 104)
+        val metal = Color.rgb(48, 53, 50)
+        val dark = Color.rgb(28, 31, 29)
+        val rightHand = center + gunRight * 0.06f - gunUp * 0.07f - gunForward * 0.06f
+        val leftHand = center - gunRight * 0.06f - gunUp * 0.02f + gunForward * 0.28f
+        val rightElbow = camera + right * 0.52f - up * 0.45f + forward * 0.35f
+        val leftElbow = camera + right * 0.42f - up * 0.45f + forward * 0.35f
+        addBeam(faces, rightElbow, rightHand, 0.11f, shade(sleeve, 0.72f))
+        addBeam(faces, leftElbow, leftHand, 0.10f, shade(sleeve, 0.72f))
+        addBeam(faces, rightElbow + up * 0.03f, rightHand + up * 0.02f, 0.075f, sleeve)
+        addBeam(faces, leftElbow + up * 0.03f, leftHand + up * 0.02f, 0.07f, sleeve)
+        addBox(faces, center - gunForward * 0.28f - gunUp * 0.01f,
+            Vec3(0.11f, 0.13f, 0.30f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center, Vec3(0.12f, 0.14f, 0.42f), metal, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunForward * 0.34f, Vec3(0.10f, 0.11f, 0.30f),
+            Color.rgb(56, 63, 58), gunRight, gunUp, gunForward)
+        addBeam(faces, center + gunForward * 0.48f, center + gunForward * 0.88f,
+            0.035f, Color.rgb(70, 75, 71))
+        addBox(faces, center + gunForward * 0.90f, Vec3(0.05f, 0.05f, 0.08f),
+            dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * (0.14f + reloadArc * 0.12f) - gunForward * 0.03f,
+            Vec3(0.09f, 0.20f, 0.12f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * 0.13f + gunForward * 0.10f,
+            Vec3(0.08f, 0.17f, 0.10f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunUp * 0.11f + gunForward * 0.05f,
+            Vec3(0.06f, 0.06f, 0.16f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, leftHand, Vec3(0.10f, 0.10f, 0.12f), skin, gunRight, gunUp, gunForward)
+        addBox(faces, rightHand, Vec3(0.10f, 0.10f, 0.12f), skin, gunRight, gunUp, gunForward)
+        if (muzzleFlash > 0f) {
+            addBox(faces, center + gunForward * 0.96f, Vec3(0.10f, 0.10f, 0.10f),
+                Color.rgb(255, 220, 110), gunRight, gunUp, gunForward, emissive = true)
+        }
+        drawFaces(canvas, faces)
     }
 
     private fun drawWeapon(canvas: Canvas) {

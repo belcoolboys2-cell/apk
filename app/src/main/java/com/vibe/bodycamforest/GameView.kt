@@ -67,7 +67,8 @@ private data class Bot(
     var attackTimer: Float = 0f,
     var moving: Boolean = false,
     var dead: Boolean = false,
-    var deadTimer: Float = 0f
+    var deadTimer: Float = 0f,
+    val skin: Int = Color.rgb(201, 142, 104)
 )
 
 private data class Door(
@@ -134,6 +135,13 @@ private val CHARACTER_COLORS = intArrayOf(
 
 private val CHARACTER_COLOR_NAMES = arrayOf("OLIVE", "TAN", "GRAY", "RED")
 
+private val SKIN_TONES = intArrayOf(
+    Color.rgb(201, 142, 104),
+    Color.rgb(166, 108, 76),
+    Color.rgb(222, 170, 132),
+    Color.rgb(125, 82, 58)
+)
+
 class GameView(context: Context) : View(context) {
 
     private enum class Screen { MENU, PLAY, OVER }
@@ -190,6 +198,8 @@ class GameView(context: Context) : View(context) {
     private var walkPhase = 0f
     private var moveAmount = 0f
     private var paused = false
+    private var glitchTimer = 2f
+    private var glitchStrength = 0f
 
     private var forwardHeld = false
     private var backHeld = false
@@ -427,6 +437,8 @@ class GameView(context: Context) : View(context) {
     private fun startGame() {
         screen = Screen.PLAY
         paused = false
+        glitchTimer = 2f
+        glitchStrength = 0f
         playerPos = Vec3(0f, 0f, -24f)
         yaw = 0f
         pitch = 0f
@@ -463,6 +475,7 @@ class GameView(context: Context) : View(context) {
                 angle,
                 BotModel.values()[random.nextInt(3)],
                 CHARACTER_COLORS[random.nextInt(CHARACTER_COLORS.size)],
+                skin = SKIN_TONES[random.nextInt(SKIN_TONES.size)],
                 wanderAngle = angle,
                 wanderTimer = randomFloat(1f, 4f)
             ))
@@ -526,6 +539,10 @@ class GameView(context: Context) : View(context) {
                     Vec3(0.12f, 2.3f, 0.12f), frameWood)
                 addBox(worldFaces, Vec3(x, 1.15f, doorZ + 0.68f),
                     Vec3(0.12f, 2.3f, 0.12f), frameWood)
+                addBox(worldFaces, Vec3(side * 2.90f, 0.025f, doorZ.toFloat()),
+                    Vec3(0.18f, 0.05f, 1.35f), darkWood)
+                addBox(worldFaces, Vec3(side * 2.94f, 1.8f, doorZ + 1.0f),
+                    Vec3(0.06f, 0.20f, 0.15f), Color.rgb(90, 96, 90))
             }
         }
         for (light in CEILING_LIGHTS) {
@@ -758,6 +775,12 @@ class GameView(context: Context) : View(context) {
         hitMarker = max(0f, hitMarker - dt * 4f)
         tracerTimer = max(0f, tracerTimer - dt)
         updateEffects(dt)
+        glitchTimer -= dt
+        if (glitchTimer <= 0f) {
+            glitchStrength = randomFloat(0.25f, 0.65f)
+            glitchTimer = randomFloat(2.5f, 5.5f)
+        }
+        glitchStrength = max(0f, glitchStrength - dt * 1.8f)
         if (reloadTimer > 0f) {
             reloadTimer -= dt
             if (reloadTimer <= 0f) {
@@ -1246,11 +1269,15 @@ class GameView(context: Context) : View(context) {
         val kneeLeft = (hipLeft + footLeft) * 0.5f + Vec3(0f, 0.06f, 0f)
         val kneeRight = (hipRight + footRight) * 0.5f + Vec3(0f, 0.06f, 0f)
         val dark = shade(bot.color, 0.55f)
-        val skin = Color.rgb(201, 142, 104)
+        val skin = bot.skin
         addCylinder(faces, hipLeft, kneeLeft, 0.08f, dark, sides = 6)
         addCylinder(faces, kneeLeft, footLeft, 0.075f, dark, sides = 6)
         addCylinder(faces, hipRight, kneeRight, 0.08f, dark, sides = 6)
         addCylinder(faces, kneeRight, footRight, 0.075f, dark, sides = 6)
+        addBox(faces, footLeft + forward * 0.06f + Vec3(0f, 0.02f, 0f),
+            Vec3(0.16f, 0.10f, 0.28f), dark, right, up, forward)
+        addBox(faces, footRight + forward * 0.06f + Vec3(0f, 0.02f, 0f),
+            Vec3(0.16f, 0.10f, 0.28f), dark, right, up, forward)
         addEllipsoid(faces, hip, Vec3(width * 0.42f, 0.12f, width * 0.25f),
             dark, right, up, forward, segments = 6, rings = 3)
         val torsoCenter = (hip + shoulder) * 0.5f
@@ -1272,16 +1299,34 @@ class GameView(context: Context) : View(context) {
             skin, right, up, forward, segments = 6, rings = 3)
         addEllipsoid(faces, handRight, Vec3(0.065f, 0.085f, 0.065f),
             skin, right, up, forward, segments = 6, rings = 3)
+        for (index in 0..2) {
+            val fingerOffset = forward * (0.03f + index * 0.02f) - up * 0.02f
+            addBox(faces, handLeft + fingerOffset, Vec3(0.025f, 0.025f, 0.05f),
+                shade(skin, 0.85f), right, up, forward)
+            addBox(faces, handRight + fingerOffset, Vec3(0.025f, 0.025f, 0.05f),
+                shade(skin, 0.85f), right, up, forward)
+        }
         addEllipsoid(faces, head, Vec3(0.14f, 0.17f, 0.14f),
             skin, right, up, forward, segments = 8, rings = 4)
+        addCylinder(faces, shoulder + Vec3(0f, 0.05f, 0f), head - Vec3(0f, 0.12f, 0f),
+            0.06f, skin, sides = 6)
+        addEllipsoid(faces, head - forward * 0.02f - Vec3(0f, 0.10f, 0f),
+            Vec3(0.11f, 0.07f, 0.11f), skin, right, up, forward, segments = 6, rings = 3)
         addEllipsoid(faces, head + forward * 0.14f - Vec3(0f, 0.02f, 0f),
             Vec3(0.035f, 0.045f, 0.04f), skin, right, up, forward, segments = 6, rings = 3)
         for (side in floatArrayOf(-1f, 1f)) {
-            addBox(faces, head + forward * 0.125f + up * 0.04f + right * (side * 0.055f),
-                Vec3(0.025f, 0.025f, 0.02f), Color.rgb(25, 28, 26), right, up, forward)
+            val eyeCenter = head + forward * 0.132f + up * 0.045f + right * (side * 0.055f)
+            addEllipsoid(faces, eyeCenter, Vec3(0.028f, 0.018f, 0.012f),
+                Color.rgb(230, 225, 210), right, up, forward, segments = 4, rings = 2)
+            addBox(faces, eyeCenter + forward * 0.012f, Vec3(0.012f, 0.014f, 0.008f),
+                Color.rgb(25, 28, 26), right, up, forward)
+            addBox(faces, head + forward * 0.135f + up * 0.075f + right * (side * 0.055f),
+                Vec3(0.045f, 0.012f, 0.012f), shade(skin, 0.45f), right, up, forward)
             addEllipsoid(faces, head + right * (side * 0.14f), Vec3(0.035f, 0.06f, 0.035f),
                 skin, right, up, forward, segments = 6, rings = 3)
         }
+        addBox(faces, head + forward * 0.14f - up * 0.055f,
+            Vec3(0.055f, 0.012f, 0.012f), shade(skin, 0.55f), right, up, forward)
         when (bot.model) {
             BotModel.SCOUT -> addBox(faces, head + Vec3(0f, 0.13f, 0f),
                 Vec3(0.32f, 0.08f, 0.32f), dark, right, up, forward)
@@ -1393,7 +1438,7 @@ class GameView(context: Context) : View(context) {
         val handRight = shoulderRight + forward * (0.25f + swing * 0.5f) + Vec3(0f, -height * 0.28f, 0f)
         drawWorldLine(canvas, shoulderLeft, handLeft, bot.color, limbWidth)
         drawWorldLine(canvas, shoulderRight, handRight, bot.color, limbWidth)
-        val skin = Color.rgb(201, 142, 104)
+        val skin = bot.skin
         project(handLeft)?.let { point ->
             paint.style = Paint.Style.FILL
             paint.color = skin
@@ -1444,9 +1489,9 @@ class GameView(context: Context) : View(context) {
         val camera = playerPos + Vec3(0f, 1.55f, 0f)
         val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
         val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
-        val bobRight = sin(walkPhase) * 0.018f * moveAmount
-        val bobUp = abs(cos(walkPhase)) * 0.012f * moveAmount + sin(clock * 2f) * 0.002f
-        var gunForward = (forward + up * 0.16f - right * 0.16f).normalized()
+        val bobRight = sin(walkPhase) * 0.014f * moveAmount
+        val bobUp = abs(cos(walkPhase)) * 0.010f * moveAmount + sin(clock * 2f) * 0.002f
+        var gunForward = (forward - right * 0.12f + up * 0.10f).normalized()
         var gunRight = up.cross(gunForward).normalized()
         var gunUp = gunForward.cross(gunRight).normalized()
         if (reloadArc > 0f) {
@@ -1455,60 +1500,80 @@ class GameView(context: Context) : View(context) {
             gunUp = gunForward.cross(gunRight).normalized()
         }
         val center = camera +
-            right * (0.30f + bobRight + reloadArc * 0.04f) +
-            up * (-0.04f + bobUp - reloadArc * 0.14f) +
-            forward * (0.85f - recoil * 0.07f)
+            right * (0.22f + bobRight + reloadArc * 0.03f) +
+            up * (-0.12f + bobUp - reloadArc * 0.12f) +
+            forward * (0.80f - recoil * 0.06f)
         val faces = ArrayList<Face3D>()
         val sleeve = CHARACTER_COLORS[selectedColor]
-        val skin = Color.rgb(201, 142, 104)
+        val skin = SKIN_TONES[0]
         val metal = Color.rgb(48, 53, 50)
         val dark = Color.rgb(28, 31, 29)
-        val rightHand = center + gunRight * 0.06f - gunUp * 0.07f - gunForward * 0.06f
-        val leftHand = center - gunRight * 0.06f - gunUp * 0.02f + gunForward * 0.28f
-        val rightElbow = camera + right * 0.52f - up * 0.45f + forward * 0.35f
-        val leftElbow = camera + right * 0.42f - up * 0.45f + forward * 0.35f
-        addCylinder(faces, rightElbow, rightHand, 0.055f, shade(sleeve, 0.72f), sides = 6)
-        addCylinder(faces, leftElbow, leftHand, 0.05f, shade(sleeve, 0.72f), sides = 6)
-        addCylinder(faces, rightElbow + up * 0.03f, rightHand + up * 0.02f, 0.035f, sleeve, sides = 6)
-        addCylinder(faces, leftElbow + up * 0.03f, leftHand + up * 0.02f, 0.032f, sleeve, sides = 6)
-        addBox(faces, center - gunForward * 0.28f - gunUp * 0.01f,
-            Vec3(0.11f, 0.13f, 0.30f), dark, gunRight, gunUp, gunForward)
-        addBox(faces, center, Vec3(0.12f, 0.14f, 0.42f), metal, gunRight, gunUp, gunForward)
-        addBox(faces, center + gunForward * 0.34f, Vec3(0.10f, 0.11f, 0.30f),
-            Color.rgb(56, 63, 58), gunRight, gunUp, gunForward)
-        addCylinder(faces, center + gunForward * 0.48f, center + gunForward * 0.88f,
-            0.025f, Color.rgb(70, 75, 71), sides = 8)
-        addBox(faces, center + gunForward * 0.90f, Vec3(0.05f, 0.05f, 0.08f),
+        val handguardCenter = center + gunForward * 0.34f - gunUp * 0.01f
+        val gripCenter = center - gunUp * 0.13f + gunForward * 0.10f
+        val rightHand = gripCenter + gunRight * 0.025f - gunUp * 0.015f
+        val leftHand = handguardCenter - gunRight * 0.025f - gunUp * 0.02f
+        val rightShoulder = camera + right * 0.32f - up * 0.42f + forward * 0.20f
+        val rightElbow = camera + right * 0.38f - up * 0.28f + forward * 0.42f
+        val leftShoulder = camera - right * 0.22f - up * 0.42f + forward * 0.20f
+        val leftElbow = camera - right * 0.02f - up * 0.30f + forward * 0.48f
+        addCylinder(faces, rightShoulder, rightElbow, 0.06f, shade(sleeve, 0.72f), sides = 6)
+        addCylinder(faces, rightElbow, rightHand, 0.05f, sleeve, sides = 6)
+        addCylinder(faces, leftShoulder, leftElbow, 0.055f, shade(sleeve, 0.72f), sides = 6)
+        addCylinder(faces, leftElbow, leftHand, 0.045f, sleeve, sides = 6)
+        addBox(faces, center - gunForward * 0.30f, Vec3(0.10f, 0.12f, 0.32f),
             dark, gunRight, gunUp, gunForward)
-        addBox(faces, center - gunUp * (0.14f + reloadArc * 0.12f) - gunForward * 0.03f,
-            Vec3(0.09f, 0.20f, 0.12f), dark, gunRight, gunUp, gunForward)
-        addBox(faces, center - gunUp * 0.13f + gunForward * 0.10f,
-            Vec3(0.08f, 0.17f, 0.10f), dark, gunRight, gunUp, gunForward)
-        addBox(faces, center + gunUp * 0.11f + gunForward * 0.05f,
-            Vec3(0.06f, 0.06f, 0.16f), dark, gunRight, gunUp, gunForward)
-        addBox(faces, center + gunUp * 0.15f + gunForward * 0.05f,
+        addBox(faces, center - gunForward * 0.47f, Vec3(0.11f, 0.14f, 0.04f),
+            dark, gunRight, gunUp, gunForward)
+        addBox(faces, center, Vec3(0.10f, 0.12f, 0.42f), metal, gunRight, gunUp, gunForward)
+        for (side in floatArrayOf(-1f, 1f)) {
+            addBox(faces, center + gunRight * (side * 0.055f), Vec3(0.02f, 0.09f, 0.32f),
+                shade(metal, 0.72f), gunRight, gunUp, gunForward)
+        }
+        addBox(faces, handguardCenter, Vec3(0.09f, 0.10f, 0.32f),
+            Color.rgb(56, 63, 58), gunRight, gunUp, gunForward)
+        addCylinder(faces, center + gunForward * 0.50f, center + gunForward * 0.82f,
+            0.022f, Color.rgb(70, 75, 71), sides = 8)
+        addCylinder(faces, center + gunForward * 0.80f, center + gunForward * 0.90f,
+            0.035f, dark, sides = 8)
+        addCylinder(faces, center + gunUp * 0.045f + gunForward * 0.52f,
+            center + gunUp * 0.045f + gunForward * 0.78f, 0.012f, metal, sides = 6)
+        addBox(faces, center - gunUp * 0.14f - gunForward * 0.03f,
+            Vec3(0.08f, 0.18f, 0.11f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * 0.25f - gunForward * 0.07f,
+            Vec3(0.075f, 0.12f, 0.10f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, gripCenter, Vec3(0.07f, 0.16f, 0.09f), dark, gunRight, gunUp, gunForward)
+        addBeam(faces, center - gunUp * 0.08f + gunForward * 0.02f,
+            center - gunUp * 0.14f + gunForward * 0.02f, 0.018f, dark)
+        addBeam(faces, center - gunUp * 0.14f + gunForward * 0.02f,
+            center - gunUp * 0.14f + gunForward * 0.14f, 0.018f, dark)
+        addBeam(faces, center - gunUp * 0.14f + gunForward * 0.14f,
+            center - gunUp * 0.08f + gunForward * 0.14f, 0.018f, dark)
+        addBox(faces, center + gunUp * 0.10f + gunForward * 0.05f,
+            Vec3(0.06f, 0.04f, 0.18f), dark, gunRight, gunUp, gunForward)
+        addCylinder(faces, center + gunUp * 0.15f - gunForward * 0.02f,
+            center + gunUp * 0.15f + gunForward * 0.14f, 0.035f, dark, sides = 8)
+        addBox(faces, center + gunUp * 0.15f + gunForward * 0.15f,
             Vec3(0.045f, 0.045f, 0.02f), Color.rgb(80, 150, 180),
             gunRight, gunUp, gunForward, emissive = true)
         for (index in 0..3) {
             addBox(faces, center + gunForward * (0.22f + index * 0.07f) + gunUp * 0.065f,
                 Vec3(0.08f, 0.018f, 0.025f), dark, gunRight, gunUp, gunForward)
         }
-        addBeam(faces, center - gunUp * 0.09f + gunForward * 0.02f,
-            center - gunUp * 0.09f + gunForward * 0.16f, 0.018f, dark)
-        addBox(faces, center - gunForward * 0.43f, Vec3(0.12f, 0.15f, 0.04f),
-            dark, gunRight, gunUp, gunForward)
-        addEllipsoid(faces, leftHand, Vec3(0.055f, 0.07f, 0.055f),
+        addBeam(faces, center - gunForward * 0.25f - gunUp * 0.08f,
+            center + gunForward * 0.30f - gunUp * 0.08f, 0.015f, Color.rgb(40, 45, 40))
+        addEllipsoid(faces, leftHand, Vec3(0.05f, 0.065f, 0.05f),
             skin, gunRight, gunUp, gunForward, segments = 6, rings = 3)
-        addEllipsoid(faces, rightHand, Vec3(0.055f, 0.07f, 0.055f),
+        addEllipsoid(faces, rightHand, Vec3(0.05f, 0.065f, 0.05f),
             skin, gunRight, gunUp, gunForward, segments = 6, rings = 3)
         for (index in 0..2) {
-            addBox(faces, leftHand + gunForward * (0.025f + index * 0.022f) - gunUp * 0.025f,
-                Vec3(0.022f, 0.022f, 0.05f), shade(skin, 0.85f), gunRight, gunUp, gunForward)
-            addBox(faces, rightHand + gunForward * (0.025f + index * 0.022f) - gunUp * 0.025f,
+            val fingerOffset = gunForward * (0.02f + index * 0.022f) - gunUp * 0.02f
+            addBox(faces, leftHand + fingerOffset, Vec3(0.022f, 0.022f, 0.05f),
+                shade(skin, 0.85f), gunRight, gunUp, gunForward)
+            addBox(faces, rightHand + fingerOffset + gunRight * 0.02f,
                 Vec3(0.022f, 0.022f, 0.05f), shade(skin, 0.85f), gunRight, gunUp, gunForward)
         }
         if (muzzleFlash > 0f) {
-            addBox(faces, center + gunForward * 0.96f, Vec3(0.10f, 0.10f, 0.10f),
+            addBox(faces, center + gunForward * 0.94f, Vec3(0.10f, 0.10f, 0.10f),
                 Color.rgb(255, 220, 110), gunRight, gunUp, gunForward, emissive = true)
         }
         drawFaces(canvas, faces)
@@ -1613,6 +1678,27 @@ class GameView(context: Context) : View(context) {
         canvas.restore()
     }
 
+    private fun drawCameraGlitch(canvas: Canvas) {
+        if (glitchStrength <= 0f) return
+        val bands = 3 + (glitchStrength * 5f).toInt()
+        repeat(bands) {
+            val y = random.nextFloat() * h
+            val height = randomFloat(1f, 4f) * glitchStrength
+            val x = randomFloat(-w * 0.05f, w * 0.05f)
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            val alpha = (35f * glitchStrength).toInt()
+            paint.color = if (random.nextBoolean()) {
+                Color.argb(alpha, 255, 255, 255)
+            } else {
+                Color.argb(alpha, 0, 0, 0)
+            }
+            canvas.drawRect(x, y, x + w * 0.7f, y + height, paint)
+        }
+        paint.color = Color.argb((25f * glitchStrength).toInt(), 255, 60, 60)
+        canvas.drawRect(0f, h * 0.48f, w, h * 0.48f + 2f, paint)
+    }
+
     private fun drawBodycam(canvas: Canvas) {
         val s = min(w, h)
         paint.shader = null
@@ -1627,6 +1713,7 @@ class GameView(context: Context) : View(context) {
             val y = random.nextFloat() * h
             canvas.drawRect(x, y, x + 1.5f, y + 1.5f, paint)
         }
+        drawCameraGlitch(canvas)
         paint.shader = RadialGradient(w / 2f, h / 2f, max(w, h) * 0.72f,
             intArrayOf(Color.TRANSPARENT, Color.argb(125, 0, 0, 0)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, paint)

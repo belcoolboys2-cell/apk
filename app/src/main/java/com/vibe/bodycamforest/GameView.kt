@@ -58,6 +58,38 @@ private enum class BotModel(val label: String, val height: Float, val width: Flo
     HEAVY("HEAVY", 2.0f, 0.75f)
 }
 
+private enum class WeaponModel { RIFLE, SHOTGUN, PISTOL }
+
+private data class WeaponSpec(
+    val name: String,
+    val shortName: String,
+    val model: WeaponModel,
+    val damage: Float,
+    val fireDelay: Float,
+    val magazine: Int,
+    val reloadTime: Float,
+    val pellets: Int,
+    val spread: Float
+)
+
+private val WEAPON_SPECS = listOf(
+    WeaponSpec("AUTOMAT", "AR", WeaponModel.RIFLE, 34f, 0.12f, 30, 1.4f, 1, 0.004f),
+    WeaponSpec("ДРОБОВИК", "SG", WeaponModel.SHOTGUN, 14f, 0.75f, 6, 1.8f, 8, 0.075f),
+    WeaponSpec("ПИСТОЛЕТ", "PIST", WeaponModel.PISTOL, 26f, 0.22f, 12, 1.1f, 1, 0.012f)
+)
+
+private data class WeaponRig(
+    val forward: Vec3,
+    val right: Vec3,
+    val up: Vec3,
+    val camera: Vec3,
+    val gunForward: Vec3,
+    val gunRight: Vec3,
+    val gunUp: Vec3,
+    val center: Vec3,
+    val reloadArc: Float
+)
+
 private data class Bot(
     var pos: Vec3,
     var yaw: Float,
@@ -180,8 +212,11 @@ class GameView(context: Context) : View(context) {
     private val reloadButton = RectF()
     private val doorButton = RectF()
     private val stayButton = RectF()
+    private val weaponButton = RectF()
 
     private var screen = Screen.MENU
+    private var weaponIndex = 0
+    private var weaponSwitchTimer = 0f
     private var missionStage = MissionStage.HUNT
     private var missionKills = 0
     private var bossSpawned = false
@@ -200,7 +235,7 @@ class GameView(context: Context) : View(context) {
     private var yaw = 0f
     private var pitch = 0f
     private var health = 100f
-    private var ammo = 30
+    private var ammo = WEAPON_SPECS[0].magazine
     private var score = 0
     private var reloadTimer = 0f
     private var fireCooldown = 0f
@@ -290,6 +325,8 @@ class GameView(context: Context) : View(context) {
             w * 0.58f + s * 0.06f, h * 0.87f + s * 0.06f)
         stayButton.set(w * 0.44f - s * 0.06f, h * 0.87f - s * 0.06f,
             w * 0.44f + s * 0.06f, h * 0.87f + s * 0.06f)
+        weaponButton.set(w * 0.30f - s * 0.06f, h * 0.87f - s * 0.06f,
+            w * 0.30f + s * 0.06f, h * 0.87f + s * 0.06f)
         pauseButton.set(w - s * 0.13f, s * 0.03f, w - s * 0.03f, s * 0.13f)
     }
 
@@ -345,6 +382,10 @@ class GameView(context: Context) : View(context) {
             KeyEvent.KEYCODE_S -> backHeld = true
             KeyEvent.KEYCODE_A -> leftHeld = true
             KeyEvent.KEYCODE_D -> rightHeld = true
+            KeyEvent.KEYCODE_1 -> switchWeapon(0)
+            KeyEvent.KEYCODE_2 -> switchWeapon(1)
+            KeyEvent.KEYCODE_3 -> switchWeapon(2)
+            KeyEvent.KEYCODE_Q -> cycleWeapon()
             KeyEvent.KEYCODE_R -> startReload()
             KeyEvent.KEYCODE_E -> toggleNearestDoor()
             KeyEvent.KEYCODE_F -> finishGame(EndingKind.STAYED)
@@ -393,6 +434,10 @@ class GameView(context: Context) : View(context) {
                 pointerActions[id] = "fire"
                 fireHeld = true
                 shoot()
+            }
+            weaponButton.contains(x, y) -> {
+                pointerActions[id] = "weapon"
+                cycleWeapon()
             }
             stayButton.contains(x, y) -> {
                 pointerActions[id] = "stay"
@@ -452,6 +497,8 @@ class GameView(context: Context) : View(context) {
         lookPointer = -1
     }
 
+    private fun currentWeapon(): WeaponSpec = WEAPON_SPECS[weaponIndex]
+
     private fun randomFloat(from: Float, until: Float): Float =
         from + random.nextFloat() * (until - from)
 
@@ -464,11 +511,14 @@ class GameView(context: Context) : View(context) {
         missionKills = 0
         bossSpawned = false
         aimAmount = 0f
+        weaponIndex = 0
+        weaponSwitchTimer = 0f
+        ammo = currentWeapon().magazine
         playerPos = Vec3(0f, 0f, -24f)
         yaw = 0f
         pitch = 0f
         health = 100f
-        ammo = 30
+        ammo = currentWeapon().magazine
         score = 0
         elapsed = 0f
         reloadTimer = 0f
@@ -568,6 +618,8 @@ class GameView(context: Context) : View(context) {
                     Vec3(0.18f, 0.05f, 1.35f), darkWood)
                 addBox(worldFaces, Vec3(side * 2.94f, 1.8f, doorZ + 1.0f),
                     Vec3(0.06f, 0.20f, 0.15f), Color.rgb(90, 96, 90))
+                addBox(worldFaces, Vec3(x, 2.65f, doorZ.toFloat()),
+                    Vec3(0.03f, 0.18f, 0.45f), Color.rgb(80, 220, 120), emissive = true)
             }
         }
         for (light in CEILING_LIGHTS) {
@@ -798,6 +850,7 @@ class GameView(context: Context) : View(context) {
     private fun step(dt: Float) {
         elapsed += dt
         fireCooldown = max(0f, fireCooldown - dt)
+        weaponSwitchTimer = max(0f, weaponSwitchTimer - dt)
         recoil = max(0f, recoil - dt * 4.5f)
         muzzleFlash = max(0f, muzzleFlash - dt)
         damageFlash = max(0f, damageFlash - dt * 1.8f)
@@ -815,7 +868,7 @@ class GameView(context: Context) : View(context) {
             reloadTimer -= dt
             if (reloadTimer <= 0f) {
                 reloadTimer = 0f
-                ammo = 30
+                ammo = currentWeapon().magazine
             }
         }
 
@@ -894,9 +947,23 @@ class GameView(context: Context) : View(context) {
         }
     }
 
+    private fun switchWeapon(index: Int) {
+        if (screen != Screen.PLAY || paused || index == weaponIndex || index !in WEAPON_SPECS.indices) return
+        weaponIndex = index
+        ammo = currentWeapon().magazine
+        reloadTimer = 0f
+        fireCooldown = 0.25f
+        weaponSwitchTimer = 0.35f
+    }
+
+    private fun cycleWeapon() {
+        switchWeapon((weaponIndex + 1) % WEAPON_SPECS.size)
+    }
+
     private fun startReload() {
-        if (screen == Screen.PLAY && !paused && reloadTimer <= 0f && ammo < 30) {
-            reloadTimer = 1.4f
+        val weapon = currentWeapon()
+        if (screen == Screen.PLAY && !paused && reloadTimer <= 0f && ammo < weapon.magazine) {
+            reloadTimer = weapon.reloadTime
         }
     }
 
@@ -923,21 +990,42 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun shoot() {
+        val weapon = currentWeapon()
         if (screen != Screen.PLAY || paused || reloadTimer > 0f || fireCooldown > 0f) return
         if (ammo <= 0) {
             startReload()
             return
         }
         ammo--
-        fireCooldown = 0.12f
-        recoil = 1f
-        muzzleFlash = 0.07f
+        fireCooldown = weapon.fireDelay
+        recoil = when (weapon.model) {
+            WeaponModel.SHOTGUN -> 1.4f
+            WeaponModel.PISTOL -> 0.7f
+            WeaponModel.RIFLE -> 1f
+        }
+        muzzleFlash = when (weapon.model) {
+            WeaponModel.SHOTGUN -> 0.10f
+            WeaponModel.PISTOL -> 0.05f
+            WeaponModel.RIFLE -> 0.07f
+        }
         tracerTimer = 0.06f
         val forward = Vec3(
             sin(yaw) * cos(pitch),
             sin(pitch),
             cos(yaw) * cos(pitch)
         ).normalized()
+        val right = Vec3(cos(yaw), 0f, -sin(yaw))
+        val up = forward.cross(right).normalized()
+        repeat(weapon.pellets) {
+            val direction = (forward +
+                right * randomFloat(-weapon.spread, weapon.spread) +
+                up * randomFloat(-weapon.spread, weapon.spread)).normalized()
+            traceShot(direction, weapon.damage)
+        }
+        if (ammo == 0) startReload()
+    }
+
+    private fun traceShot(forward: Vec3, damage: Float) {
         val camera = playerPos + Vec3(0f, 1.55f, 0f)
         var bestBot: Bot? = null
         var bestDot = 0.975f
@@ -954,7 +1042,7 @@ class GameView(context: Context) : View(context) {
             }
         }
         bestBot?.let { bot ->
-            bot.health -= 34f
+            bot.health -= damage
             hitMarker = 1f
             val hitPosition = bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f)
             if (bot.health <= 0f) {
@@ -975,7 +1063,6 @@ class GameView(context: Context) : View(context) {
                 spawnBlood(hitPosition, 8)
             }
         }
-        if (ammo == 0) startReload()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1016,11 +1103,18 @@ class GameView(context: Context) : View(context) {
     private fun drawButton(canvas: Canvas, rect: RectF, value: String, selected: Boolean = false) {
         paint.shader = null
         paint.style = Paint.Style.FILL
-        paint.color = if (selected) Color.argb(95, 156, 255, 87) else Color.argb(190, 20, 28, 24)
+        paint.color = Color.argb(80, 0, 0, 0)
+        canvas.drawRoundRect(rect.left + 3f, rect.top + 4f, rect.right + 3f, rect.bottom + 4f, 10f, 10f, paint)
+        val startColor = if (selected) Color.rgb(70, 110, 55) else Color.rgb(35, 45, 38)
+        val endColor = if (selected) Color.rgb(35, 65, 40) else Color.rgb(15, 22, 18)
+        paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom,
+            intArrayOf(startColor, endColor), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        paint.color = Color.WHITE
         canvas.drawRoundRect(rect, 10f, 10f, paint)
+        paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
-        paint.color = if (selected) Color.rgb(156, 255, 87) else Color.rgb(65, 78, 68)
+        paint.color = if (selected) Color.rgb(156, 255, 87) else Color.rgb(85, 100, 88)
         canvas.drawRoundRect(rect, 10f, 10f, paint)
         label(canvas, value, rect.centerX(), rect.centerY() + h * 0.018f,
             min(w, h) * 0.047f, Color.WHITE, Paint.Align.CENTER, true)
@@ -1158,7 +1252,7 @@ class GameView(context: Context) : View(context) {
         val baseY = h / 2f - point.y * scale
         val nx = (baseX - w / 2f) / (w / 2f)
         val ny = (baseY - h / 2f) / (h / 2f)
-        val distortion = 1f + 0.065f * (nx * nx + ny * ny)
+        val distortion = 1f + 0.14f * (nx * nx + ny * ny)
         return ScreenPoint(
             w / 2f + nx * distortion * (w / 2f),
             h / 2f + ny * distortion * (h / 2f),
@@ -1243,6 +1337,12 @@ class GameView(context: Context) : View(context) {
         for (particle in bloodParticles) {
             addBox(faces, particle.pos, Vec3(particle.size, particle.size, particle.size),
                 Color.rgb(170, 25, 30))
+        }
+        repeat(24) { index ->
+            val z = (index * 7.3f + clock * 0.3f) % 60f - 30f
+            val x = sin(clock * 0.4f + index) * 2.4f
+            val y = 0.4f + (index % 5) * 0.45f + sin(clock * 0.7f + index) * 0.1f
+            addBox(faces, Vec3(x, y, z), Vec3(0.018f, 0.018f, 0.018f), Color.rgb(180, 170, 130))
         }
         drawFaces(canvas, faces)
         for (bot in bots) drawBotHealth(canvas, bot)
@@ -1565,7 +1665,7 @@ class GameView(context: Context) : View(context) {
         }
     }
 
-    private fun drawWeapon3D(canvas: Canvas) {
+    private fun createWeaponRig(): WeaponRig {
         val forward = Vec3(
             sin(yaw) * cos(pitch),
             sin(pitch),
@@ -1574,21 +1674,163 @@ class GameView(context: Context) : View(context) {
         val right = Vec3(cos(yaw), 0f, -sin(yaw))
         val up = forward.cross(right).normalized()
         val camera = playerPos + Vec3(0f, 1.55f, 0f)
-        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / currentWeapon().reloadTime else 0f
         val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
+        val switchArc = if (weaponSwitchTimer > 0f) {
+            sin((1f - weaponSwitchTimer / 0.35f) * PI_F)
+        } else {
+            0f
+        }
+        var gunForward = (forward - right * 0.12f + up * 0.10f).normalized()
+        var gunRight = up.cross(gunForward).normalized()
+        var gunUp = gunForward.cross(gunRight).normalized()
+        val rotation = reloadArc * 0.55f + switchArc * 0.45f
+        if (rotation > 0f) {
+            gunForward = (gunForward * cos(rotation) - gunUp * sin(rotation)).normalized()
+            gunRight = up.cross(gunForward).normalized()
+            gunUp = gunForward.cross(gunRight).normalized()
+        }
+        val center = camera +
+            right * (0.22f - aimAmount * 0.025f + sin(walkPhase) * 0.014f * moveAmount) +
+            up * (-0.12f + aimAmount * 0.01f + abs(cos(walkPhase)) * 0.010f * moveAmount +
+                sin(clock * 2f) * 0.002f - reloadArc * 0.12f - switchArc * 0.16f) +
+            forward * (0.80f - recoil * 0.06f)
+        return WeaponRig(forward, right, up, camera, gunForward, gunRight, gunUp, center, reloadArc)
+    }
+
+    private fun addWeaponArms(
+        faces: MutableList<Face3D>,
+        rig: WeaponRig,
+        rightHand: Vec3,
+        leftHand: Vec3,
+        sleeve: Int
+    ) {
+        val rightShoulder = rig.camera + rig.right * 0.32f - rig.up * 0.42f + rig.forward * 0.20f
+        val rightElbow = rig.camera + rig.right * 0.38f - rig.up * 0.28f + rig.forward * 0.42f
+        val leftShoulder = rig.camera - rig.right * 0.22f - rig.up * 0.42f + rig.forward * 0.20f
+        val leftElbow = rig.camera - rig.right * 0.02f - rig.up * 0.30f + rig.forward * 0.48f
+        addCylinder(faces, rightShoulder, rightElbow, 0.06f, shade(sleeve, 0.72f), sides = 6)
+        addCylinder(faces, rightElbow, rightHand, 0.05f, sleeve, sides = 6)
+        addCylinder(faces, leftShoulder, leftElbow, 0.055f, shade(sleeve, 0.72f), sides = 6)
+        addCylinder(faces, leftElbow, leftHand, 0.045f, sleeve, sides = 6)
+    }
+
+    private fun addWeaponHands(
+        faces: MutableList<Face3D>,
+        rig: WeaponRig,
+        rightHand: Vec3,
+        leftHand: Vec3,
+        skin: Int
+    ) {
+        addEllipsoid(faces, leftHand, Vec3(0.05f, 0.065f, 0.05f),
+            skin, rig.gunRight, rig.gunUp, rig.gunForward, segments = 6, rings = 3)
+        addEllipsoid(faces, rightHand, Vec3(0.05f, 0.065f, 0.05f),
+            skin, rig.gunRight, rig.gunUp, rig.gunForward, segments = 6, rings = 3)
+        for (index in 0..2) {
+            val fingerOffset = rig.gunForward * (0.02f + index * 0.022f) - rig.gunUp * 0.02f
+            addBox(faces, leftHand + fingerOffset, Vec3(0.022f, 0.022f, 0.05f),
+                shade(skin, 0.85f), rig.gunRight, rig.gunUp, rig.gunForward)
+            addBox(faces, rightHand + fingerOffset + rig.gunRight * 0.02f,
+                Vec3(0.022f, 0.022f, 0.05f), shade(skin, 0.85f), rig.gunRight, rig.gunUp, rig.gunForward)
+        }
+    }
+
+    private fun drawWeapon3D(canvas: Canvas) {
+        when (currentWeapon().model) {
+            WeaponModel.RIFLE -> drawRifle3D(canvas)
+            WeaponModel.SHOTGUN -> drawShotgun3D(canvas)
+            WeaponModel.PISTOL -> drawPistol3D(canvas)
+        }
+    }
+
+    private fun drawShotgun3D(canvas: Canvas) {
+        val rig = createWeaponRig()
+        val faces = ArrayList<Face3D>()
+        val sleeve = CHARACTER_COLORS[selectedColor]
+        val skin = SKIN_TONES[0]
+        val metal = Color.rgb(48, 53, 50)
+        val dark = Color.rgb(28, 31, 29)
+        val handguard = rig.center + rig.gunForward * 0.28f - rig.gunUp * 0.01f
+        val grip = rig.center - rig.gunUp * 0.13f + rig.gunForward * 0.08f
+        val rightHand = grip + rig.gunRight * 0.025f - rig.gunUp * 0.015f
+        val leftHand = handguard - rig.gunRight * 0.025f - rig.gunUp * 0.02f
+        addWeaponArms(faces, rig, rightHand, leftHand, sleeve)
+        addBox(faces, rig.center - rig.gunForward * 0.28f, Vec3(0.11f, 0.13f, 0.30f),
+            dark, rig.gunRight, rig.gunUp, rig.gunForward)
+        addBox(faces, rig.center, Vec3(0.12f, 0.14f, 0.38f), metal, rig.gunRight, rig.gunUp, rig.gunForward)
+        addBox(faces, handguard, Vec3(0.11f, 0.11f, 0.28f),
+            Color.rgb(70, 55, 40), rig.gunRight, rig.gunUp, rig.gunForward)
+        addCylinder(faces, rig.center + rig.gunForward * 0.42f, rig.center + rig.gunForward * 0.82f,
+            0.028f, Color.rgb(70, 75, 71), sides = 8)
+        addCylinder(faces, rig.center - rig.gunUp * 0.055f + rig.gunForward * 0.42f,
+            rig.center - rig.gunUp * 0.055f + rig.gunForward * 0.76f, 0.022f, dark, sides = 6)
+        addBox(faces, rig.center + rig.gunUp * 0.09f + rig.gunForward * 0.70f,
+            Vec3(0.025f, 0.025f, 0.025f), Color.rgb(180, 180, 160), rig.gunRight, rig.gunUp, rig.gunForward)
+        addBox(faces, grip, Vec3(0.07f, 0.16f, 0.09f), dark, rig.gunRight, rig.gunUp, rig.gunForward)
+        addWeaponHands(faces, rig, rightHand, leftHand, skin)
+        if (muzzleFlash > 0f) {
+            addBox(faces, rig.center + rig.gunForward * 0.86f, Vec3(0.12f, 0.12f, 0.12f),
+                Color.rgb(255, 220, 110), rig.gunRight, rig.gunUp, rig.gunForward, emissive = true)
+        }
+        drawFaces(canvas, faces)
+    }
+
+    private fun drawPistol3D(canvas: Canvas) {
+        val rig = createWeaponRig()
+        val faces = ArrayList<Face3D>()
+        val sleeve = CHARACTER_COLORS[selectedColor]
+        val skin = SKIN_TONES[0]
+        val metal = Color.rgb(48, 53, 50)
+        val dark = Color.rgb(28, 31, 29)
+        val center = rig.center + rig.gunForward * 0.04f + rig.gunUp * 0.03f
+        val grip = center - rig.gunUp * 0.12f - rig.gunForward * 0.02f
+        val rightHand = grip + rig.gunRight * 0.025f - rig.gunUp * 0.015f
+        val leftHand = center - rig.gunRight * 0.04f - rig.gunUp * 0.02f + rig.gunForward * 0.10f
+        addWeaponArms(faces, rig, rightHand, leftHand, sleeve)
+        addBox(faces, center, Vec3(0.07f, 0.08f, 0.28f), metal, rig.gunRight, rig.gunUp, rig.gunForward)
+        addCylinder(faces, center + rig.gunForward * 0.12f, center + rig.gunForward * 0.23f,
+            0.018f, Color.rgb(70, 75, 71), sides = 8)
+        addBox(faces, grip, Vec3(0.065f, 0.16f, 0.09f), dark, rig.gunRight, rig.gunUp, rig.gunForward)
+        addBeam(faces, center - rig.gunUp * 0.07f + rig.gunForward * 0.02f,
+            center - rig.gunUp * 0.12f + rig.gunForward * 0.02f, 0.015f, dark)
+        addBeam(faces, center - rig.gunUp * 0.12f + rig.gunForward * 0.02f,
+            center - rig.gunUp * 0.12f + rig.gunForward * 0.10f, 0.015f, dark)
+        addBox(faces, center + rig.gunUp * 0.06f - rig.gunForward * 0.10f,
+            Vec3(0.04f, 0.025f, 0.025f), dark, rig.gunRight, rig.gunUp, rig.gunForward)
+        addWeaponHands(faces, rig, rightHand, leftHand, skin)
+        if (muzzleFlash > 0f) {
+            addBox(faces, center + rig.gunForward * 0.25f, Vec3(0.07f, 0.07f, 0.07f),
+                Color.rgb(255, 220, 110), rig.gunRight, rig.gunUp, rig.gunForward, emissive = true)
+        }
+        drawFaces(canvas, faces)
+    }
+
+    private fun drawRifle3D(canvas: Canvas) {
+        val forward = Vec3(
+            sin(yaw) * cos(pitch),
+            sin(pitch),
+            cos(yaw) * cos(pitch)
+        ).normalized()
+        val right = Vec3(cos(yaw), 0f, -sin(yaw))
+        val up = forward.cross(right).normalized()
+        val camera = playerPos + Vec3(0f, 1.55f, 0f)
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / currentWeapon().reloadTime else 0f
+        val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
+        val switchArc = if (weaponSwitchTimer > 0f) sin((1f - weaponSwitchTimer / 0.35f) * PI_F) else 0f
         val bobRight = sin(walkPhase) * 0.014f * moveAmount
         val bobUp = abs(cos(walkPhase)) * 0.010f * moveAmount + sin(clock * 2f) * 0.002f
         var gunForward = (forward - right * 0.12f + up * 0.10f).normalized()
         var gunRight = up.cross(gunForward).normalized()
         var gunUp = gunForward.cross(gunRight).normalized()
-        if (reloadArc > 0f) {
-            gunForward = (gunForward * cos(reloadArc * 0.55f) - gunUp * sin(reloadArc * 0.55f)).normalized()
+        if (reloadArc > 0f || switchArc > 0f) {
+            val rotation = reloadArc * 0.55f + switchArc * 0.45f
+            gunForward = (gunForward * cos(rotation) - gunUp * sin(rotation)).normalized()
             gunRight = up.cross(gunForward).normalized()
             gunUp = gunForward.cross(gunRight).normalized()
         }
         val center = camera +
             right * (0.22f - aimAmount * 0.025f + bobRight + reloadArc * 0.03f) +
-            up * (-0.12f + aimAmount * 0.01f + bobUp - reloadArc * 0.12f) +
+            up * (-0.12f + aimAmount * 0.01f + bobUp - reloadArc * 0.12f - switchArc * 0.16f) +
             forward * (0.80f - recoil * 0.06f)
         val faces = ArrayList<Face3D>()
         val sleeve = CHARACTER_COLORS[selectedColor]
@@ -1670,7 +1912,7 @@ class GameView(context: Context) : View(context) {
         val s = min(w, h) / 500f
         val bobX = sin(walkPhase) * 8f * moveAmount * s
         val bobY = abs(cos(walkPhase)) * 6f * moveAmount * s + sin(clock * 2f) * 1.5f * s
-        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / 1.4f else 0f
+        val reloadProgress = if (reloadTimer > 0f) 1f - reloadTimer / currentWeapon().reloadTime else 0f
         val reloadArc = if (reloadTimer > 0f) sin(reloadProgress * PI_F) else 0f
         canvas.save()
         canvas.translate(w * 0.61f + bobX + recoil * 8f * s,
@@ -1809,6 +2051,29 @@ class GameView(context: Context) : View(context) {
         paint.style = Paint.Style.FILL
     }
 
+    private fun drawOldCameraEffect(canvas: Canvas) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(22, 90, 70, 40)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        repeat(3) {
+            val x = random.nextFloat() * w
+            paint.color = Color.argb(20, 220, 220, 200)
+            canvas.drawRect(x, 0f, x + 1f, h, paint)
+        }
+        repeat(8) {
+            val x = random.nextFloat() * w
+            val y = random.nextFloat() * h
+            paint.color = Color.argb(28, 25, 22, 18)
+            canvas.drawCircle(x, y, randomFloat(1f, 3f), paint)
+        }
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 5f
+        paint.color = Color.argb(100, 0, 0, 0)
+        canvas.drawRoundRect(RectF(3f, 3f, w - 3f, h - 3f), 18f, 18f, paint)
+        paint.style = Paint.Style.FILL
+    }
+
     private fun drawBodycam(canvas: Canvas) {
         val s = min(w, h)
         paint.shader = null
@@ -1832,6 +2097,7 @@ class GameView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
         drawLensArtifacts(canvas)
+        drawOldCameraEffect(canvas)
 
         val blink = (clock * 2f) % 1f < 0.55f
         if (blink) {
@@ -1885,15 +2151,18 @@ class GameView(context: Context) : View(context) {
             s * 0.04f + healthWidth * (health / 100f), h * 0.16f + s * 0.025f, paint)
         label(canvas, "HEALTH ${health.toInt()}", s * 0.04f, h * 0.16f - s * 0.015f,
             s * 0.03f, Color.WHITE, bold = true)
-        label(canvas, "$ammo / 30", w - s * 0.04f, h * 0.43f, s * 0.055f,
+        label(canvas, "$ammo / ${currentWeapon().magazine}", w - s * 0.04f, h * 0.43f, s * 0.055f,
             Color.WHITE, Paint.Align.RIGHT, true)
-        label(canvas, selectedModel.label, w - s * 0.04f, h * 0.48f, s * 0.027f,
+        label(canvas, currentWeapon().name, w - s * 0.04f, h * 0.48f, s * 0.027f,
             Color.rgb(190, 205, 194), Paint.Align.RIGHT)
+        label(canvas, selectedModel.label, w - s * 0.04f, h * 0.52f, s * 0.024f,
+            Color.rgb(150, 165, 153), Paint.Align.RIGHT)
 
         drawControlButton(canvas, forwardButton, "▲")
         drawControlButton(canvas, backButton, "▼")
         drawControlButton(canvas, leftButton, "◀")
         drawControlButton(canvas, rightButton, "▶")
+        drawControlButton(canvas, weaponButton, currentWeapon().shortName)
         drawControlButton(canvas, fireButton, "FIRE", true)
         drawControlButton(canvas, doorButton, "E")
         if (missionStage == MissionStage.EXTRACTION) {
@@ -1914,14 +2183,22 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawControlButton(canvas: Canvas, rect: RectF, value: String, accent: Boolean = false) {
+        val radius = rect.height() / 2f
         paint.shader = null
         paint.style = Paint.Style.FILL
-        paint.color = if (accent) Color.argb(110, 156, 255, 87) else Color.argb(85, 10, 15, 12)
-        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        paint.color = Color.argb(70, 0, 0, 0)
+        canvas.drawRoundRect(rect.left + 2f, rect.top + 3f, rect.right + 2f, rect.bottom + 3f, radius, radius, paint)
+        val startColor = if (accent) Color.rgb(90, 140, 65) else Color.rgb(35, 45, 38)
+        val endColor = if (accent) Color.rgb(35, 75, 40) else Color.rgb(12, 18, 15)
+        paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom,
+            intArrayOf(startColor, endColor), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        paint.color = Color.WHITE
+        canvas.drawRoundRect(rect, radius, radius, paint)
+        paint.shader = null
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 2f
-        paint.color = if (accent) Color.rgb(156, 255, 87) else Color.argb(120, 210, 220, 205)
-        canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, paint)
+        paint.color = if (accent) Color.rgb(156, 255, 87) else Color.argb(150, 210, 220, 205)
+        canvas.drawRoundRect(rect, radius, radius, paint)
         label(canvas, value, rect.centerX(), rect.centerY() + min(w, h) * 0.014f,
             min(w, h) * 0.042f, Color.WHITE, Paint.Align.CENTER, true)
     }

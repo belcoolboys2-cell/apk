@@ -21,6 +21,9 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class Vec3(val x: Float, val y: Float, val z: Float) {
     operator fun plus(other: Vec3) = Vec3(x + other.x, y + other.y, z + other.z)
@@ -152,6 +155,7 @@ class GameView(context: Context) : View(context) {
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val cameraTimeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
     private val random = Random.Default
     private val trees = ArrayList<Tree>()
     private val bots = ArrayList<Bot>()
@@ -1150,7 +1154,17 @@ class GameView(context: Context) : View(context) {
     private fun projectCamera(point: Vec3): ScreenPoint? {
         if (point.z <= 0.15f) return null
         val scale = focal * (1f + aimAmount * 0.08f) / point.z
-        return ScreenPoint(w / 2f + point.x * scale, h / 2f - point.y * scale, point.z, scale)
+        val baseX = w / 2f + point.x * scale
+        val baseY = h / 2f - point.y * scale
+        val nx = (baseX - w / 2f) / (w / 2f)
+        val ny = (baseY - h / 2f) / (h / 2f)
+        val distortion = 1f + 0.065f * (nx * nx + ny * ny)
+        return ScreenPoint(
+            w / 2f + nx * distortion * (w / 2f),
+            h / 2f + ny * distortion * (h / 2f),
+            point.z,
+            scale
+        )
     }
 
     private fun project(point: Vec3): ScreenPoint? = projectCamera(cameraSpace(point))
@@ -1772,9 +1786,35 @@ class GameView(context: Context) : View(context) {
         canvas.drawRect(0f, h * 0.48f, w, h * 0.48f + 2f, paint)
     }
 
+    private fun drawLensArtifacts(canvas: Canvas) {
+        val s = min(w, h)
+        val spots = arrayOf(
+            floatArrayOf(w * 0.12f, h * 0.18f, s * 0.08f),
+            floatArrayOf(w * 0.88f, h * 0.75f, s * 0.10f),
+            floatArrayOf(w * 0.72f, h * 0.12f, s * 0.04f)
+        )
+        for (spot in spots) {
+            paint.shader = RadialGradient(spot[0], spot[1], spot[2],
+                intArrayOf(Color.argb(12, 20, 25, 20), Color.TRANSPARENT),
+                floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+            canvas.drawCircle(spot[0], spot[1], spot[2], paint)
+        }
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2f
+        paint.color = Color.argb(18, 255, 60, 60)
+        canvas.drawRect(1f, 1f, w - 1f, h - 1f, paint)
+        paint.color = Color.argb(14, 60, 180, 255)
+        canvas.drawRect(3f, 3f, w - 3f, h - 3f, paint)
+        paint.style = Paint.Style.FILL
+    }
+
     private fun drawBodycam(canvas: Canvas) {
         val s = min(w, h)
         paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(12, 45, 65, 50)
+        canvas.drawRect(0f, 0f, w, h, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 1f
         paint.color = Color.argb(18, 0, 0, 0)
@@ -1791,6 +1831,7 @@ class GameView(context: Context) : View(context) {
             intArrayOf(Color.TRANSPARENT, Color.argb(125, 0, 0, 0)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
+        drawLensArtifacts(canvas)
 
         val blink = (clock * 2f) % 1f < 0.55f
         if (blink) {
@@ -1802,8 +1843,15 @@ class GameView(context: Context) : View(context) {
         val seconds = (totalSeconds % 60).toString().padStart(2, '0')
         label(canvas, "REC  $minutes:$seconds", s * 0.07f, s * 0.075f, s * 0.038f,
             Color.WHITE, bold = true)
-        label(canvas, "BAT 87%  LTE", w - s * 0.04f, s * 0.065f, s * 0.032f,
+        val battery = (87 - elapsed.toInt() / 60).coerceIn(20, 87)
+        label(canvas, "BAT $battery%  LTE", w - s * 0.04f, s * 0.065f, s * 0.032f,
             Color.WHITE, Paint.Align.RIGHT)
+        label(canvas, "CAM 02", s * 0.07f, s * 0.12f, s * 0.026f,
+            Color.rgb(210, 220, 210))
+        label(canvas, "AUDIO ON", w - s * 0.04f, s * 0.115f, s * 0.026f,
+            Color.rgb(210, 220, 210), Paint.Align.RIGHT)
+        label(canvas, cameraTimeFormat.format(Date()), w / 2f, h - s * 0.025f, s * 0.022f,
+            Color.WHITE, Paint.Align.CENTER)
         label(canvas, "SCORE $score", w / 2f, s * 0.065f, s * 0.035f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
         val objective = when (missionStage) {

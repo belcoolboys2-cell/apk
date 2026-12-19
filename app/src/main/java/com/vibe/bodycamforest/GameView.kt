@@ -68,7 +68,9 @@ private data class Bot(
     var moving: Boolean = false,
     var dead: Boolean = false,
     var deadTimer: Float = 0f,
-    val skin: Int = Color.rgb(201, 142, 104)
+    val skin: Int = Color.rgb(201, 142, 104),
+    val boss: Boolean = false,
+    val maxHealth: Float = 100f
 )
 
 private data class Door(
@@ -144,7 +146,9 @@ private val SKIN_TONES = intArrayOf(
 
 class GameView(context: Context) : View(context) {
 
-    private enum class Screen { MENU, PLAY, OVER }
+    private enum class Screen { MENU, PLAY, OVER, ENDING }
+    private enum class MissionStage { HUNT, BOSS, EXTRACTION }
+    private enum class EndingKind { ESCAPED, STAYED }
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -171,8 +175,14 @@ class GameView(context: Context) : View(context) {
     private val fireButton = RectF()
     private val reloadButton = RectF()
     private val doorButton = RectF()
+    private val stayButton = RectF()
 
     private var screen = Screen.MENU
+    private var missionStage = MissionStage.HUNT
+    private var missionKills = 0
+    private var bossSpawned = false
+    private var endingKind = EndingKind.ESCAPED
+    private var aimAmount = 0f
     private var selectedModel = BotModel.RANGER
     private var selectedColor = 0
     private var w = 0f
@@ -274,6 +284,8 @@ class GameView(context: Context) : View(context) {
             w * 0.72f + s * 0.06f, h * 0.87f + s * 0.06f)
         doorButton.set(w * 0.58f - s * 0.06f, h * 0.87f - s * 0.06f,
             w * 0.58f + s * 0.06f, h * 0.87f + s * 0.06f)
+        stayButton.set(w * 0.44f - s * 0.06f, h * 0.87f - s * 0.06f,
+            w * 0.44f + s * 0.06f, h * 0.87f + s * 0.06f)
         pauseButton.set(w - s * 0.13f, s * 0.03f, w - s * 0.03f, s * 0.13f)
     }
 
@@ -331,6 +343,7 @@ class GameView(context: Context) : View(context) {
             KeyEvent.KEYCODE_D -> rightHeld = true
             KeyEvent.KEYCODE_R -> startReload()
             KeyEvent.KEYCODE_E -> toggleNearestDoor()
+            KeyEvent.KEYCODE_F -> finishGame(EndingKind.STAYED)
             KeyEvent.KEYCODE_SPACE -> shoot()
             KeyEvent.KEYCODE_ESCAPE -> paused = !paused
             else -> return super.onKeyDown(keyCode, event)
@@ -350,7 +363,7 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun handleMenuTap(x: Float, y: Float) {
-        if (screen == Screen.OVER) {
+        if (screen == Screen.OVER || screen == Screen.ENDING) {
             if (restartButton.contains(x, y)) startGame()
             if (menuButton.contains(x, y)) screen = Screen.MENU
             return
@@ -376,6 +389,10 @@ class GameView(context: Context) : View(context) {
                 pointerActions[id] = "fire"
                 fireHeld = true
                 shoot()
+            }
+            stayButton.contains(x, y) -> {
+                pointerActions[id] = "stay"
+                finishGame(EndingKind.STAYED)
             }
             doorButton.contains(x, y) -> {
                 pointerActions[id] = "door"
@@ -439,6 +456,10 @@ class GameView(context: Context) : View(context) {
         paused = false
         glitchTimer = 2f
         glitchStrength = 0f
+        missionStage = MissionStage.HUNT
+        missionKills = 0
+        bossSpawned = false
+        aimAmount = 0f
         playerPos = Vec3(0f, 0f, -24f)
         yaw = 0f
         pitch = 0f
@@ -726,6 +747,10 @@ class GameView(context: Context) : View(context) {
 
     private fun toggleNearestDoor() {
         if (screen != Screen.PLAY || paused) return
+        if (missionStage == MissionStage.EXTRACTION && playerPos.z > 24f) {
+            finishGame(EndingKind.ESCAPED)
+            return
+        }
         nearbyDoor()?.let { door ->
             door.target = if (door.target > 0.5f) 0f else 1f
         }
@@ -777,10 +802,11 @@ class GameView(context: Context) : View(context) {
         updateEffects(dt)
         glitchTimer -= dt
         if (glitchTimer <= 0f) {
-            glitchStrength = randomFloat(0.25f, 0.65f)
-            glitchTimer = randomFloat(2.5f, 5.5f)
+            glitchStrength = randomFloat(0.45f, 1.0f)
+            glitchTimer = randomFloat(1.5f, 3.5f)
         }
-        glitchStrength = max(0f, glitchStrength - dt * 1.8f)
+        glitchStrength = max(0f, glitchStrength - dt * 1.2f)
+        aimAmount = if (fireHeld) min(1f, aimAmount + dt * 4f) else max(0f, aimAmount - dt * 3f)
         if (reloadTimer > 0f) {
             reloadTimer -= dt
             if (reloadTimer <= 0f) {
@@ -839,11 +865,11 @@ class GameView(context: Context) : View(context) {
                 bot.yaw = atan2(toPlayer.x, toPlayer.z)
                 if (distance > 1.5f) {
                     direction = toPlayer.normalized()
-                    speed = 1.8f
+                    speed = if (bot.boss) 2.4f else 1.8f
                 } else if (bot.attackTimer <= 0f) {
-                    health = max(0f, health - 8f)
+                    health = max(0f, health - if (bot.boss) 15f else 8f)
                     damageFlash = 1f
-                    bot.attackTimer = 1.2f
+                    bot.attackTimer = if (bot.boss) 0.8f else 1.2f
                 }
             } else {
                 bot.wanderTimer -= dt
@@ -868,6 +894,28 @@ class GameView(context: Context) : View(context) {
         if (screen == Screen.PLAY && !paused && reloadTimer <= 0f && ammo < 30) {
             reloadTimer = 1.4f
         }
+    }
+
+    private fun spawnBoss() {
+        bossSpawned = true
+        missionStage = MissionStage.BOSS
+        bots.add(Bot(
+            Vec3(0f, 0f, 24f),
+            PI_F,
+            BotModel.HEAVY,
+            Color.rgb(133, 72, 65),
+            health = 300f,
+            skin = SKIN_TONES[3],
+            boss = true,
+            maxHealth = 300f
+        ))
+    }
+
+    private fun finishGame(kind: EndingKind) {
+        if (screen != Screen.PLAY || missionStage != MissionStage.EXTRACTION || playerPos.z <= 24f) return
+        endingKind = kind
+        screen = Screen.ENDING
+        releaseAll()
     }
 
     private fun shoot() {
@@ -908,7 +956,14 @@ class GameView(context: Context) : View(context) {
             if (bot.health <= 0f) {
                 bot.dead = true
                 bot.deadTimer = 0f
-                score += 100
+                score += if (bot.boss) 500 else 100
+                if (bot.boss) {
+                    missionStage = MissionStage.EXTRACTION
+                    for (door in doors) door.target = 1f
+                } else {
+                    missionKills++
+                    if (missionKills >= 5 && !bossSpawned) spawnBoss()
+                }
                 spawnBlood(hitPosition, 12)
                 if (bloodDecals.size >= 20) bloodDecals.removeAt(0)
                 bloodDecals.add(BloodDecal(bot.pos, 0.45f))
@@ -928,6 +983,10 @@ class GameView(context: Context) : View(context) {
             Screen.OVER -> {
                 drawGame(canvas)
                 drawGameOver(canvas)
+            }
+            Screen.ENDING -> {
+                drawGame(canvas)
+                drawEnding(canvas)
             }
         }
     }
@@ -1090,7 +1149,7 @@ class GameView(context: Context) : View(context) {
 
     private fun projectCamera(point: Vec3): ScreenPoint? {
         if (point.z <= 0.15f) return null
-        val scale = focal / point.z
+        val scale = focal * (1f + aimAmount * 0.08f) / point.z
         return ScreenPoint(w / 2f + point.x * scale, h / 2f - point.y * scale, point.z, scale)
     }
 
@@ -1122,8 +1181,10 @@ class GameView(context: Context) : View(context) {
         canvas.drawColor(Color.rgb(12, 16, 14))
 
         val shake = (1f - moveAmount) * 0.7f + recoil * 2.5f
+        val glitchX = sin(clock * 47f) * glitchStrength * 2.5f
+        val glitchY = cos(clock * 39f) * glitchStrength * 1.5f
         canvas.save()
-        canvas.translate(sin(clock * 17f) * shake, cos(clock * 13f) * shake)
+        canvas.translate(sin(clock * 17f) * shake + glitchX, cos(clock * 13f) * shake + glitchY)
         drawWorld(canvas)
         if (tracerTimer > 0f) {
             paint.style = Paint.Style.STROKE
@@ -1150,6 +1211,14 @@ class GameView(context: Context) : View(context) {
         val faces = ArrayList<Face3D>(worldFaces.size)
         faces.addAll(worldFaces)
         for (door in doors) addDoorFaces(faces, door)
+        if (missionStage == MissionStage.EXTRACTION) {
+            addBox(faces, Vec3(0f, 0.02f, 27f), Vec3(2.4f, 0.04f, 2f),
+                Color.rgb(60, 130, 80), emissive = true)
+            for (side in floatArrayOf(-1f, 1f)) {
+                addBox(faces, Vec3(side * 1.2f, 1.5f, 27f), Vec3(0.05f, 3f, 0.05f),
+                    Color.rgb(100, 220, 120), emissive = true)
+            }
+        }
         for (bot in bots) {
             if (!bot.dead || bot.deadTimer < 4f) addBotFaces(faces, bot)
         }
@@ -1342,16 +1411,20 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun drawBotHealth(canvas: Canvas, bot: Bot) {
-        if (bot.dead || bot.health >= 100f) return
+        if (bot.dead || bot.health >= bot.maxHealth) return
         project(bot.pos + Vec3(0f, bot.model.height * 1.18f, 0f))?.let { point ->
             val barWidth = (0.65f * point.scale).coerceIn(12f, 100f)
             paint.style = Paint.Style.FILL
             paint.color = Color.argb(180, 0, 0, 0)
             canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
                 point.x + barWidth / 2f, point.y + 4f, paint)
-            paint.color = if (bot.health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
+            paint.color = if (bot.health / bot.maxHealth > 0.35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
             canvas.drawRect(point.x - barWidth / 2f, point.y - 4f,
-                point.x - barWidth / 2f + barWidth * (bot.health / 100f), point.y + 4f, paint)
+                point.x - barWidth / 2f + barWidth * (bot.health / bot.maxHealth), point.y + 4f, paint)
+            if (bot.boss) {
+                label(canvas, "КОМАНДИР", point.x, point.y - 10f, min(w, h) * 0.025f,
+                    Color.rgb(255, 170, 90), Paint.Align.CENTER, true)
+            }
         }
     }
 
@@ -1500,8 +1573,8 @@ class GameView(context: Context) : View(context) {
             gunUp = gunForward.cross(gunRight).normalized()
         }
         val center = camera +
-            right * (0.22f + bobRight + reloadArc * 0.03f) +
-            up * (-0.12f + bobUp - reloadArc * 0.12f) +
+            right * (0.22f - aimAmount * 0.025f + bobRight + reloadArc * 0.03f) +
+            up * (-0.12f + aimAmount * 0.01f + bobUp - reloadArc * 0.12f) +
             forward * (0.80f - recoil * 0.06f)
         val faces = ArrayList<Face3D>()
         val sleeve = CHARACTER_COLORS[selectedColor]
@@ -1680,14 +1753,14 @@ class GameView(context: Context) : View(context) {
 
     private fun drawCameraGlitch(canvas: Canvas) {
         if (glitchStrength <= 0f) return
-        val bands = 3 + (glitchStrength * 5f).toInt()
+        val bands = 4 + (glitchStrength * 6f).toInt()
         repeat(bands) {
             val y = random.nextFloat() * h
             val height = randomFloat(1f, 4f) * glitchStrength
             val x = randomFloat(-w * 0.05f, w * 0.05f)
             paint.shader = null
             paint.style = Paint.Style.FILL
-            val alpha = (35f * glitchStrength).toInt()
+            val alpha = (60f * glitchStrength).toInt()
             paint.color = if (random.nextBoolean()) {
                 Color.argb(alpha, 255, 255, 255)
             } else {
@@ -1695,7 +1768,7 @@ class GameView(context: Context) : View(context) {
             }
             canvas.drawRect(x, y, x + w * 0.7f, y + height, paint)
         }
-        paint.color = Color.argb((25f * glitchStrength).toInt(), 255, 60, 60)
+        paint.color = Color.argb((40f * glitchStrength).toInt(), 255, 60, 60)
         canvas.drawRect(0f, h * 0.48f, w, h * 0.48f + 2f, paint)
     }
 
@@ -1733,6 +1806,17 @@ class GameView(context: Context) : View(context) {
             Color.WHITE, Paint.Align.RIGHT)
         label(canvas, "SCORE $score", w / 2f, s * 0.065f, s * 0.035f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
+        val objective = when (missionStage) {
+            MissionStage.HUNT -> "ЦЕЛЬ: ликвидируй 5 ботов ($missionKills/5)"
+            MissionStage.BOSS -> "ЦЕЛЬ: нейтрализуй командира"
+            MissionStage.EXTRACTION -> "ЦЕЛЬ: достигни эвакуации"
+        }
+        label(canvas, objective, w / 2f, s * 0.115f, s * 0.027f,
+            Color.rgb(220, 230, 215), Paint.Align.CENTER)
+        if (missionStage == MissionStage.EXTRACTION && playerPos.z > 24f) {
+            label(canvas, "E — ЭВАКУАЦИЯ   F — ОСТАТЬСЯ", w / 2f, h * 0.76f, s * 0.032f,
+                Color.rgb(255, 220, 120), Paint.Align.CENTER, true)
+        }
 
         val crossColor = if (hitMarker > 0f) Color.rgb(255, 220, 90) else Color.argb(210, 255, 255, 255)
         paint.style = Paint.Style.STROKE
@@ -1764,6 +1848,9 @@ class GameView(context: Context) : View(context) {
         drawControlButton(canvas, rightButton, "▶")
         drawControlButton(canvas, fireButton, "FIRE", true)
         drawControlButton(canvas, doorButton, "E")
+        if (missionStage == MissionStage.EXTRACTION) {
+            drawControlButton(canvas, stayButton, "F", true)
+        }
         drawControlButton(canvas, reloadButton, "R")
         drawControlButton(canvas, pauseButton, if (paused) "▶" else "II")
         if (nearbyDoor() != null) {
@@ -1800,6 +1887,30 @@ class GameView(context: Context) : View(context) {
             Color.WHITE, Paint.Align.CENTER, true)
         label(canvas, "Нажмите II для продолжения", w / 2f, h * 0.55f, min(w, h) * 0.04f,
             Color.rgb(190, 205, 194), Paint.Align.CENTER)
+    }
+
+    private fun drawEnding(canvas: Canvas) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(205, 0, 0, 0)
+        canvas.drawRect(0f, 0f, w, h, paint)
+        val s = min(w, h)
+        val escaped = endingKind == EndingKind.ESCAPED
+        val title = if (escaped) "ЭВАКУАЦИЯ ЗАВЕРШЕНА" else "КОРИДОР ЗАКРЫТ"
+        val text = if (escaped) {
+            "Ты вынес архив и покинул зону. Сигнал тревоги остался за спиной."
+        } else {
+            "Ты остался внутри и запер эвакуационный выход. Исход миссии изменён."
+        }
+        label(canvas, title, w / 2f, h * 0.24f, s * 0.075f,
+            if (escaped) Color.rgb(156, 255, 87) else Color.rgb(255, 170, 90),
+            Paint.Align.CENTER, true)
+        label(canvas, text, w / 2f, h * 0.36f, s * 0.032f,
+            Color.rgb(210, 220, 210), Paint.Align.CENTER)
+        label(canvas, "SCORE $score   KILLS $missionKills   TIME ${elapsed.toInt()}s",
+            w / 2f, h * 0.47f, s * 0.04f, Color.WHITE, Paint.Align.CENTER, true)
+        drawButton(canvas, restartButton, "ЕЩЁ РАЗ", true)
+        drawButton(canvas, menuButton, "МЕНЮ")
     }
 
     private fun drawGameOver(canvas: Canvas) {

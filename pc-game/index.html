@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Miami 3D City</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+    <div id="hud" class="hidden">
+      <section class="panel status-panel">
+        <div class="brand">MIAMI <span>3D CITY</span></div>
+        <div class="stats">
+          <span>Монеты: <strong id="coins">0</strong></span>
+          <span id="mode">На ногах</span>
+          <span id="speed">0 км/ч</span>
+        </div>
+      </section>
+      <section class="panel mission-panel">
+        <h2>Миссии</h2>
+        <div id="mission-list"></div>
+        <div id="active-mission" class="active-mission hidden"></div>
+      </section>
+      <section class="panel map-panel">
+        <canvas id="minimap" width="180" height="180"></canvas>
+        <div class="map-legend">Зелёный — ты, жёлтый — машина, цветные кольца — миссии</div>
+      </section>
+      <div id="prompt" class="prompt hidden"></div>
+      <div id="notification" class="notification hidden"></div>
+      <div id="dialog" class="dialog hidden"></div>
+      <section class="panel controls-panel">
+        <strong>Управление</strong>
+        <span>WASD / стрелки — движение</span>
+        <span>Shift — бег</span>
+        <span>E — сесть в машину / выйти</span>
+        <span>F — миссия / разговор</span>
+        <span>Space — тормоз</span>
+        <span>R — вернуть машину</span>
+      </section>
+    </div>
+    <div id="start-screen">
+      <div class="start-card">
+        <p class="eyebrow">Браузерная 3D-игра для ПК</p>
+        <h1>Miami 3D City</h1>
+        <p>Исследуй город, катайся на машине, бегай, общайся с NPC и выполняй миссии.</p>
+        <div class="start-controls">
+          <span>WASD — движение</span>
+          <span>Shift — бег</span>
+          <span>E — автомобиль</span>
+          <span>F — взаимодействие</span>
+        </div>
+        <button id="start-button">Играть</button>
+        <p class="start-note">Графика процедурная: здания, пальмы, автомобили и персонажи созданы кодом.</p>
+      </div>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

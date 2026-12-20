@@ -73,7 +73,7 @@ private data class WeaponSpec(
 )
 
 private val WEAPON_SPECS = listOf(
-    WeaponSpec("AUTOMAT", "AR", WeaponModel.RIFLE, 34f, 0.12f, 30, 1.4f, 1, 0.004f),
+    WeaponSpec("AK-47", "AK", WeaponModel.RIFLE, 34f, 0.12f, 30, 1.4f, 1, 0.004f),
     WeaponSpec("ДРОБОВИК", "SG", WeaponModel.SHOTGUN, 14f, 0.75f, 6, 1.8f, 8, 0.075f),
     WeaponSpec("ПИСТОЛЕТ", "PIST", WeaponModel.PISTOL, 26f, 0.22f, 12, 1.1f, 1, 0.012f)
 )
@@ -105,7 +105,8 @@ private data class Bot(
     var deadTimer: Float = 0f,
     val skin: Int = Color.rgb(201, 142, 104),
     val boss: Boolean = false,
-    val maxHealth: Float = 100f
+    val maxHealth: Float = 100f,
+    val team: Int = 1
 )
 
 private data class Door(
@@ -123,6 +124,8 @@ private data class BloodParticle(
 )
 
 private data class BloodDecal(val pos: Vec3, val radius: Float)
+
+private data class Obstacle(val pos: Vec3, val radius: Float)
 
 private data class RenderItem(
     val distance: Float,
@@ -157,8 +160,11 @@ private val BOX_FACES = listOf(
 private val LIGHT_DIR = Vec3(-0.35f, 0.85f, 0.25f).normalized()
 
 private val CEILING_LIGHTS = listOf(
-    Vec3(0f, 3.1f, -24f), Vec3(0f, 3.1f, -12f), Vec3(0f, 3.1f, 0f),
-    Vec3(0f, 3.1f, 12f), Vec3(0f, 3.1f, 24f)
+    Vec3(-6f, 7.4f, -24f), Vec3(6f, 7.4f, -24f),
+    Vec3(-6f, 7.4f, -12f), Vec3(6f, 7.4f, -12f),
+    Vec3(-6f, 7.4f, 0f), Vec3(6f, 7.4f, 0f),
+    Vec3(-6f, 7.4f, 12f), Vec3(6f, 7.4f, 12f),
+    Vec3(-6f, 7.4f, 24f), Vec3(6f, 7.4f, 24f)
 )
 
 private const val PI_F = 3.1415927f
@@ -168,6 +174,12 @@ private val CHARACTER_COLORS = intArrayOf(
     Color.rgb(161, 132, 91),
     Color.rgb(83, 96, 112),
     Color.rgb(133, 72, 65)
+)
+
+private val ALLY_COLORS = intArrayOf(
+    Color.rgb(60, 90, 120),
+    Color.rgb(70, 110, 90),
+    Color.rgb(80, 100, 130)
 )
 
 private val CHARACTER_COLOR_NAMES = arrayOf("OLIVE", "TAN", "GRAY", "RED")
@@ -192,7 +204,7 @@ class GameView(context: Context) : View(context) {
     private val trees = ArrayList<Tree>()
     private val bots = ArrayList<Bot>()
     private val worldFaces = ArrayList<Face3D>()
-    private val obstacles = ArrayList<Vec3>()
+    private val obstacles = ArrayList<Obstacle>()
     private val doors = ArrayList<Door>()
     private val bloodParticles = ArrayList<BloodParticle>()
     private val bloodDecals = ArrayList<BloodDecal>()
@@ -542,18 +554,111 @@ class GameView(context: Context) : View(context) {
         doors.clear()
         bloodParticles.clear()
         bloodDecals.clear()
-        buildCorridor()
-        repeat(9) {
-            val angle = randomFloat(-PI_F, PI_F)
+        buildHangar()
+        repeat(4) { index ->
             bots.add(Bot(
-                Vec3(randomFloat(-2f, 2f), 0f, randomFloat(-15f, 25f)),
-                angle,
+                Vec3(-4.5f + index * 3f, 0f, -20f),
+                0f,
+                BotModel.values()[random.nextInt(3)],
+                ALLY_COLORS[random.nextInt(ALLY_COLORS.size)],
+                skin = SKIN_TONES[random.nextInt(SKIN_TONES.size)],
+                team = 0,
+                wanderTimer = randomFloat(1f, 4f)
+            ))
+        }
+        repeat(6) { index ->
+            bots.add(Bot(
+                Vec3(-7.5f + index * 3f, 0f, 12f + (index % 2) * 3f),
+                PI_F,
                 BotModel.values()[random.nextInt(3)],
                 CHARACTER_COLORS[random.nextInt(CHARACTER_COLORS.size)],
                 skin = SKIN_TONES[random.nextInt(SKIN_TONES.size)],
-                wanderAngle = angle,
+                team = 1,
+                wanderAngle = PI_F,
                 wanderTimer = randomFloat(1f, 4f)
             ))
+        }
+    }
+
+    private fun buildHangar() {
+        val floorColors = intArrayOf(
+            Color.rgb(82, 86, 84), Color.rgb(92, 96, 92),
+            Color.rgb(75, 80, 78), Color.rgb(98, 102, 98)
+        )
+        val wallColors = intArrayOf(
+            Color.rgb(105, 115, 120), Color.rgb(115, 125, 130),
+            Color.rgb(95, 105, 110)
+        )
+        val steel = Color.rgb(55, 62, 66)
+        val dark = Color.rgb(30, 34, 36)
+        var index = 0
+        for (z in -30..24 step 6) {
+            val centerZ = (z + 3).toFloat()
+            for (x in intArrayOf(-12, -6, 0, 6)) {
+                addBox(worldFaces, Vec3(x + 3f, -0.12f, centerZ), Vec3(5.96f, 0.24f, 5.96f),
+                    floorColors[index % floorColors.size])
+                addBox(worldFaces, Vec3(x + 3f, 8.1f, centerZ), Vec3(5.96f, 0.20f, 5.96f),
+                    Color.rgb(48, 54, 58))
+                index++
+            }
+            for (side in floatArrayOf(-1f, 1f)) {
+                addBox(worldFaces, Vec3(side * 12.15f, 4f, centerZ),
+                    Vec3(0.30f, 8f, 5.96f), wallColors[index % wallColors.size])
+                addBox(worldFaces, Vec3(side * 11.85f, 4f, centerZ),
+                    Vec3(0.35f, 8f, 0.35f), steel)
+            }
+            index++
+        }
+        for (z in -27..27 step 6) {
+            addBox(worldFaces, Vec3(0f, 7.55f, z.toFloat()), Vec3(24f, 0.25f, 0.25f), steel)
+            addBeam(worldFaces, Vec3(-12f, 7.5f, z.toFloat()), Vec3(0f, 6.8f, z.toFloat()), 0.18f, steel)
+            addBeam(worldFaces, Vec3(0f, 6.8f, z.toFloat()), Vec3(12f, 7.5f, z.toFloat()), 0.18f, steel)
+        }
+        for (side in floatArrayOf(-1f, 1f)) {
+            addBox(worldFaces, Vec3(0f, 4f, side * 30f), Vec3(24f, 8f, 0.30f), wallColors[1])
+            addBox(worldFaces, Vec3(side * 11.5f, 6.8f, 0f), Vec3(0.15f, 0.15f, 60f), steel)
+        }
+        addBox(worldFaces, Vec3(0f, 3f, 29.8f), Vec3(8f, 6f, 0.20f), steel)
+        addBox(worldFaces, Vec3(0f, 6.2f, 29.7f), Vec3(8.5f, 0.20f, 0.25f), dark)
+        for (doorZ in intArrayOf(-18, -6, 6, 18)) {
+            for (side in floatArrayOf(-1f, 1f)) {
+                val x = side * 11.96f
+                doors.add(Door(side, doorZ.toFloat()))
+                addBox(worldFaces, Vec3(side * 11.985f, 2.25f, doorZ.toFloat()),
+                    Vec3(0.02f, 4.5f, 2.5f), Color.rgb(15, 18, 20))
+                addBox(worldFaces, Vec3(x, 4.55f, doorZ.toFloat()),
+                    Vec3(0.16f, 0.16f, 2.8f), steel)
+                addBox(worldFaces, Vec3(x, 2.25f, doorZ - 1.35f),
+                    Vec3(0.16f, 4.5f, 0.16f), steel)
+                addBox(worldFaces, Vec3(x, 2.25f, doorZ + 1.35f),
+                    Vec3(0.16f, 4.5f, 0.16f), steel)
+                addBox(worldFaces, Vec3(side * 11.85f, 0.03f, doorZ.toFloat()),
+                    Vec3(0.30f, 0.06f, 2.7f), dark)
+                addBox(worldFaces, Vec3(x, 5.0f, doorZ.toFloat()),
+                    Vec3(0.03f, 0.25f, 0.60f), Color.rgb(80, 220, 120), emissive = true)
+            }
+        }
+        for (light in CEILING_LIGHTS) {
+            addBox(worldFaces, light + Vec3(0f, 0.12f, 0f), Vec3(2f, 0.12f, 0.60f), steel)
+            addBox(worldFaces, light, Vec3(1.8f, 0.05f, 0.45f),
+                Color.rgb(255, 244, 200), emissive = true)
+        }
+        val containers = arrayOf(
+            Vec3(-7f, 1.5f, -10f), Vec3(7f, 1.5f, -2f),
+            Vec3(-7f, 1.5f, 10f), Vec3(7f, 1.5f, 20f)
+        )
+        val containerColors = intArrayOf(
+            Color.rgb(125, 75, 50), Color.rgb(55, 85, 110),
+            Color.rgb(100, 90, 60), Color.rgb(70, 100, 85)
+        )
+        for ((containerIndex, container) in containers.withIndex()) {
+            obstacles.add(Obstacle(container, 2.8f))
+            addBox(worldFaces, container, Vec3(4f, 3f, 6f), containerColors[containerIndex % containerColors.size])
+            addBox(worldFaces, container + Vec3(0f, 1.55f, 0f), Vec3(4.1f, 0.15f, 6.1f), dark)
+        }
+        for (x in intArrayOf(-8, -4, 0, 4, 8)) {
+            addBox(worldFaces, Vec3(x.toFloat(), 0.01f, 0f), Vec3(0.08f, 0.02f, 50f),
+                Color.rgb(160, 140, 60))
         }
     }
 
@@ -646,7 +751,7 @@ class GameView(context: Context) : View(context) {
             Vec3(-2.1f, 0.45f, 10f), Vec3(2.1f, 0.45f, 20f)
         )
         for (crate in crates) {
-            obstacles.add(crate)
+            obstacles.add(Obstacle(crate, 0.75f))
             addBox(worldFaces, crate, Vec3(0.9f, 0.9f, 0.9f), Color.rgb(125, 87, 48))
             addBox(worldFaces, crate + Vec3(0f, 0.48f, 0f), Vec3(0.94f, 0.06f, 0.94f), darkWood)
         }
@@ -776,21 +881,21 @@ class GameView(context: Context) : View(context) {
         val right = Vec3(cos(angle), 0f, -sin(angle))
         val forward = Vec3(sin(angle), 0f, cos(angle))
         val up = Vec3(0f, 1f, 0f)
-        val hinge = Vec3(door.side * 2.96f, 0f, door.z - 0.625f)
-        val center = hinge + forward * 0.625f + Vec3(0f, 1.15f, 0f)
-        val doorColor = Color.rgb(83, 54, 34)
-        addBox(faces, center, Vec3(0.08f, 2.3f, 1.25f), doorColor, right, up, forward)
-        addBox(faces, center + right * (-door.side * 0.045f) + Vec3(0f, 0.45f, 0f),
-            Vec3(0.01f, 0.75f, 0.9f), shade(doorColor, 0.72f), right, up, forward)
-        addBox(faces, center + right * (-door.side * 0.06f) + forward * 0.42f - Vec3(0f, 0.05f, 0f),
-            Vec3(0.06f, 0.06f, 0.18f), Color.rgb(170, 175, 165), right, up, forward)
+        val hinge = Vec3(door.side * 11.96f, 0f, door.z - 1.25f)
+        val center = hinge + forward * 1.25f + Vec3(0f, 2.25f, 0f)
+        val doorColor = Color.rgb(75, 85, 90)
+        addBox(faces, center, Vec3(0.12f, 4.5f, 2.5f), doorColor, right, up, forward)
+        addBox(faces, center + right * (-door.side * 0.07f) + Vec3(0f, 0.8f, 0f),
+            Vec3(0.01f, 1.5f, 1.8f), shade(doorColor, 0.72f), right, up, forward)
+        addBox(faces, center + right * (-door.side * 0.08f) + forward * 0.85f - Vec3(0f, 0.1f, 0f),
+            Vec3(0.08f, 0.08f, 0.25f), Color.rgb(170, 175, 165), right, up, forward)
     }
 
     private fun nearbyDoor(): Door? {
         var best: Door? = null
-        var bestDistance = 3.5f
+        var bestDistance = 5f
         for (door in doors) {
-            val dx = door.side * 2.96f - playerPos.x
+            val dx = door.side * 11.96f - playerPos.x
             val dz = door.z - playerPos.z
             val distance = sqrt(dx * dx + dz * dz)
             if (distance < bestDistance) {
@@ -897,36 +1002,79 @@ class GameView(context: Context) : View(context) {
     }
 
     private fun resolveCollision(next: Vec3): Vec3 {
-        val clamped = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
+        val clamped = Vec3(next.x.coerceIn(-11.4f, 11.4f), 0f, next.z.coerceIn(-28.5f, 28.5f))
         for (obstacle in obstacles) {
-            val dx = clamped.x - obstacle.x
-            val dz = clamped.z - obstacle.z
-            if (dx * dx + dz * dz < 0.75f * 0.75f) return playerPos
+            val dx = clamped.x - obstacle.pos.x
+            val dz = clamped.z - obstacle.pos.z
+            val radius = obstacle.radius + 0.45f
+            if (dx * dx + dz * dz < radius * radius) return playerPos
         }
         return clamped
     }
 
     private fun updateBots(dt: Float) {
-        for (bot in bots) {
+        for (bot in bots.toList()) {
             if (bot.dead) {
                 bot.deadTimer += dt
                 bot.moving = false
                 continue
             }
-            val toPlayer = playerPos - bot.pos
-            val distance = toPlayer.length()
+            bot.attackTimer = max(0f, bot.attackTimer - dt)
+            var targetBot: Bot? = null
+            var targetPos = playerPos
+            var targetIsPlayer = false
+            var hasTarget = false
+            var bestDistance = 12f
+            if (bot.team == 1) {
+                val playerDistance = (playerPos - bot.pos).length()
+                if (playerDistance < bestDistance) {
+                    bestDistance = playerDistance
+                    targetPos = playerPos
+                    targetIsPlayer = true
+                    hasTarget = true
+                }
+            }
+            for (other in bots) {
+                if (other === bot || other.dead || other.team == bot.team) continue
+                val distance = (other.pos - bot.pos).length()
+                if (distance < bestDistance) {
+                    bestDistance = distance
+                    targetBot = other
+                    targetPos = other.pos
+                    targetIsPlayer = false
+                    hasTarget = true
+                }
+            }
             var direction = Vec3(0f, 0f, 1f)
             var speed = 0f
-            bot.attackTimer = max(0f, bot.attackTimer - dt)
-            if (distance < 12f) {
-                bot.yaw = atan2(toPlayer.x, toPlayer.z)
+            if (hasTarget) {
+                val toTarget = targetPos - bot.pos
+                val distance = toTarget.length()
+                bot.yaw = atan2(toTarget.x, toTarget.z)
                 if (distance > 1.5f) {
-                    direction = toPlayer.normalized()
-                    speed = if (bot.boss) 2.4f else 1.8f
+                    direction = toTarget.normalized()
+                    speed = if (bot.boss) 2.4f else if (bot.team == 0) 2.0f else 1.8f
                 } else if (bot.attackTimer <= 0f) {
-                    health = max(0f, health - if (bot.boss) 15f else 8f)
-                    damageFlash = 1f
+                    val damage = if (bot.boss) 15f else 8f
+                    if (targetIsPlayer) {
+                        health = max(0f, health - damage)
+                        damageFlash = 1f
+                    } else {
+                        targetBot?.let { target ->
+                            target.health -= damage
+                            spawnBlood(target.pos + Vec3(0f, target.model.height * 0.55f, 0f), 4)
+                            if (target.health <= 0f) killBot(target, false)
+                        }
+                    }
                     bot.attackTimer = if (bot.boss) 0.8f else 1.2f
+                }
+            } else if (bot.team == 0) {
+                val toPlayer = playerPos - bot.pos
+                val distance = toPlayer.length()
+                if (distance > 4f) {
+                    direction = toPlayer.normalized()
+                    speed = 1.6f
+                    bot.yaw = atan2(toPlayer.x, toPlayer.z)
                 }
             } else {
                 bot.wanderTimer -= dt
@@ -941,7 +1089,7 @@ class GameView(context: Context) : View(context) {
             bot.moving = speed > 0f
             if (bot.moving) {
                 val next = bot.pos + direction * (speed * dt)
-                bot.pos = Vec3(next.x.coerceIn(-2.55f, 2.55f), 0f, next.z.coerceIn(-28.5f, 28.5f))
+                bot.pos = Vec3(next.x.coerceIn(-11.4f, 11.4f), 0f, next.z.coerceIn(-28.5f, 28.5f))
                 bot.walkPhase += dt * speed * 5f
             }
         }
@@ -1025,12 +1173,33 @@ class GameView(context: Context) : View(context) {
         if (ammo == 0) startReload()
     }
 
+    private fun killBot(bot: Bot, byPlayer: Boolean) {
+        if (bot.dead) return
+        bot.dead = true
+        bot.deadTimer = 0f
+        if (bot.team == 1) {
+            score += if (bot.boss) 500 else if (byPlayer) 100 else 50
+        }
+        if (bot.boss) {
+            missionStage = MissionStage.EXTRACTION
+            for (door in doors) door.target = 1f
+        } else if (bot.team == 1) {
+            missionKills++
+            if (missionKills >= 5 && !bossSpawned) spawnBoss()
+        }
+        spawnBlood(bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f), if (byPlayer) 12 else 6)
+        if (byPlayer) {
+            if (bloodDecals.size >= 20) bloodDecals.removeAt(0)
+            bloodDecals.add(BloodDecal(bot.pos, 0.45f))
+        }
+    }
+
     private fun traceShot(forward: Vec3, damage: Float) {
         val camera = playerPos + Vec3(0f, 1.55f, 0f)
         var bestBot: Bot? = null
         var bestDot = 0.975f
         for (bot in bots) {
-            if (bot.dead) continue
+            if (bot.dead || bot.team == 0) continue
             val target = bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f)
             val delta = target - camera
             val distance = delta.length()
@@ -1046,19 +1215,7 @@ class GameView(context: Context) : View(context) {
             hitMarker = 1f
             val hitPosition = bot.pos + Vec3(0f, bot.model.height * 0.55f, 0f)
             if (bot.health <= 0f) {
-                bot.dead = true
-                bot.deadTimer = 0f
-                score += if (bot.boss) 500 else 100
-                if (bot.boss) {
-                    missionStage = MissionStage.EXTRACTION
-                    for (door in doors) door.target = 1f
-                } else {
-                    missionKills++
-                    if (missionKills >= 5 && !bossSpawned) spawnBoss()
-                }
-                spawnBlood(hitPosition, 12)
-                if (bloodDecals.size >= 20) bloodDecals.removeAt(0)
-                bloodDecals.add(BloodDecal(bot.pos, 0.45f))
+                killBot(bot, true)
             } else {
                 spawnBlood(hitPosition, 8)
             }
@@ -1130,7 +1287,7 @@ class GameView(context: Context) : View(context) {
         val s = min(w, h)
         label(canvas, "BODYCAM", w * 0.07f, h * 0.18f, s * 0.12f,
             Color.rgb(156, 255, 87), bold = true)
-        label(canvas, "WOODEN CORRIDOR", w * 0.07f, h * 0.25f, s * 0.045f,
+        label(canvas, "TEAM HANGAR", w * 0.07f, h * 0.25f, s * 0.045f,
             Color.rgb(190, 205, 194))
         label(canvas, "МОДЕЛЬ ПЕРСОНАЖА", w * 0.07f, h * 0.33f, s * 0.035f,
             Color.rgb(150, 165, 153), bold = true)
@@ -1193,7 +1350,7 @@ class GameView(context: Context) : View(context) {
         val baseY = h * 0.82f
         label(canvas, selectedModel.label, cx, baseY + s * 0.07f, s * 0.04f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
-        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
+        label(canvas, "Промышленный ангар", cx, baseY + s * 0.12f, s * 0.03f,
             Color.rgb(190, 205, 194), Paint.Align.CENTER)
     }
 
@@ -1228,7 +1385,7 @@ class GameView(context: Context) : View(context) {
             cx + width * 0.35f, baseY, paint)
         label(canvas, model.label, cx, baseY + s * 0.07f, s * 0.04f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
-        label(canvas, "Деревянный коридор", cx, baseY + s * 0.12f, s * 0.03f,
+        label(canvas, "Промышленный ангар", cx, baseY + s * 0.12f, s * 0.03f,
             Color.rgb(190, 205, 194), Paint.Align.CENTER)
     }
 
@@ -1346,6 +1503,7 @@ class GameView(context: Context) : View(context) {
         }
         drawFaces(canvas, faces)
         for (bot in bots) drawBotHealth(canvas, bot)
+        for (bot in bots) drawTeamMarker(canvas, bot)
     }
 
     private fun drawFaces(canvas: Canvas, faces: List<Face3D>) {
@@ -1372,7 +1530,7 @@ class GameView(context: Context) : View(context) {
             if (!valid || points.size < 3) continue
             depth /= clipped.size
             val diffuse = max(0f, face.normal.dot(LIGHT_DIR))
-            val nearestLight = CEILING_LIGHTS.minByOrNull { abs(it.z - center.z) } ?: CEILING_LIGHTS.first()
+            val nearestLight = CEILING_LIGHTS.minByOrNull { (it - center).length() } ?: CEILING_LIGHTS.first()
             val toLight = nearestLight - center
             val lightDistance = toLight.length()
             val pointDiffuse = max(0f, face.normal.dot(toLight.normalized())) /
@@ -1522,6 +1680,15 @@ class GameView(context: Context) : View(context) {
         addCylinder(faces, handRight, handRight + forward * 0.72f + Vec3(0f, 0.04f, 0f),
             0.035f, metal, sides = 6)
         addBox(faces, handRight - forward * 0.12f, Vec3(0.12f, 0.16f, 0.28f), metal, right, up, forward)
+    }
+
+    private fun drawTeamMarker(canvas: Canvas, bot: Bot) {
+        if (bot.dead) return
+        project(bot.pos + Vec3(0f, bot.model.height * 1.22f, 0f))?.let { point ->
+            paint.style = Paint.Style.FILL
+            paint.color = if (bot.team == 0) Color.rgb(80, 160, 255) else Color.rgb(255, 90, 70)
+            canvas.drawCircle(point.x, point.y, (0.035f * point.scale).coerceIn(2f, 8f), paint)
+        }
     }
 
     private fun drawBotHealth(canvas: Canvas, bot: Bot) {
@@ -1837,6 +2004,7 @@ class GameView(context: Context) : View(context) {
         val skin = SKIN_TONES[0]
         val metal = Color.rgb(48, 53, 50)
         val dark = Color.rgb(28, 31, 29)
+        val wood = Color.rgb(115, 75, 42)
         val handguardCenter = center + gunForward * 0.34f - gunUp * 0.01f
         val gripCenter = center - gunUp * 0.13f + gunForward * 0.10f
         val rightHand = gripCenter + gunRight * 0.025f - gunUp * 0.015f
@@ -1850,7 +2018,7 @@ class GameView(context: Context) : View(context) {
         addCylinder(faces, leftShoulder, leftElbow, 0.055f, shade(sleeve, 0.72f), sides = 6)
         addCylinder(faces, leftElbow, leftHand, 0.045f, sleeve, sides = 6)
         addBox(faces, center - gunForward * 0.30f, Vec3(0.10f, 0.12f, 0.32f),
-            dark, gunRight, gunUp, gunForward)
+            wood, gunRight, gunUp, gunForward)
         addBox(faces, center - gunForward * 0.47f, Vec3(0.11f, 0.14f, 0.04f),
             dark, gunRight, gunUp, gunForward)
         addBox(faces, center, Vec3(0.10f, 0.12f, 0.42f), metal, gunRight, gunUp, gunForward)
@@ -1859,7 +2027,7 @@ class GameView(context: Context) : View(context) {
                 shade(metal, 0.72f), gunRight, gunUp, gunForward)
         }
         addBox(faces, handguardCenter, Vec3(0.09f, 0.10f, 0.32f),
-            Color.rgb(56, 63, 58), gunRight, gunUp, gunForward)
+            wood, gunRight, gunUp, gunForward)
         addCylinder(faces, center + gunForward * 0.50f, center + gunForward * 0.82f,
             0.022f, Color.rgb(70, 75, 71), sides = 8)
         addCylinder(faces, center + gunForward * 0.80f, center + gunForward * 0.90f,
@@ -1867,9 +2035,11 @@ class GameView(context: Context) : View(context) {
         addCylinder(faces, center + gunUp * 0.045f + gunForward * 0.52f,
             center + gunUp * 0.045f + gunForward * 0.78f, 0.012f, metal, sides = 6)
         addBox(faces, center - gunUp * 0.14f - gunForward * 0.03f,
-            Vec3(0.08f, 0.18f, 0.11f), dark, gunRight, gunUp, gunForward)
-        addBox(faces, center - gunUp * 0.25f - gunForward * 0.07f,
-            Vec3(0.075f, 0.12f, 0.10f), dark, gunRight, gunUp, gunForward)
+            Vec3(0.08f, 0.16f, 0.11f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * 0.25f - gunForward * 0.08f,
+            Vec3(0.075f, 0.13f, 0.10f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunUp * 0.34f - gunForward * 0.14f,
+            Vec3(0.07f, 0.10f, 0.09f), dark, gunRight, gunUp, gunForward)
         addBox(faces, gripCenter, Vec3(0.07f, 0.16f, 0.09f), dark, gunRight, gunUp, gunForward)
         addBeam(faces, center - gunUp * 0.08f + gunForward * 0.02f,
             center - gunUp * 0.14f + gunForward * 0.02f, 0.018f, dark)
@@ -1877,17 +2047,16 @@ class GameView(context: Context) : View(context) {
             center - gunUp * 0.14f + gunForward * 0.14f, 0.018f, dark)
         addBeam(faces, center - gunUp * 0.14f + gunForward * 0.14f,
             center - gunUp * 0.08f + gunForward * 0.14f, 0.018f, dark)
-        addBox(faces, center + gunUp * 0.10f + gunForward * 0.05f,
-            Vec3(0.06f, 0.04f, 0.18f), dark, gunRight, gunUp, gunForward)
-        addCylinder(faces, center + gunUp * 0.15f - gunForward * 0.02f,
-            center + gunUp * 0.15f + gunForward * 0.14f, 0.035f, dark, sides = 8)
-        addBox(faces, center + gunUp * 0.15f + gunForward * 0.15f,
-            Vec3(0.045f, 0.045f, 0.02f), Color.rgb(80, 150, 180),
-            gunRight, gunUp, gunForward, emissive = true)
-        for (index in 0..3) {
-            addBox(faces, center + gunForward * (0.22f + index * 0.07f) + gunUp * 0.065f,
-                Vec3(0.08f, 0.018f, 0.025f), dark, gunRight, gunUp, gunForward)
-        }
+        addCylinder(faces, center - gunForward * 0.15f + gunUp * 0.07f,
+            center + gunForward * 0.15f + gunUp * 0.07f, 0.04f, metal, sides = 8)
+        addBox(faces, center + gunUp * 0.08f + gunForward * 0.05f,
+            Vec3(0.05f, 0.04f, 0.08f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunUp * 0.08f + gunForward * 0.62f,
+            Vec3(0.04f, 0.06f, 0.04f), dark, gunRight, gunUp, gunForward)
+        addBox(faces, center + gunUp * 0.11f + gunForward * 0.62f,
+            Vec3(0.015f, 0.035f, 0.015f), Color.rgb(120, 120, 110), gunRight, gunUp, gunForward)
+        addBox(faces, center + gunRight * 0.065f - gunUp * 0.02f + gunForward * 0.05f,
+            Vec3(0.02f, 0.04f, 0.12f), dark, gunRight, gunUp, gunForward)
         addBeam(faces, center - gunForward * 0.25f - gunUp * 0.08f,
             center + gunForward * 0.30f - gunUp * 0.08f, 0.015f, Color.rgb(40, 45, 40))
         addEllipsoid(faces, leftHand, Vec3(0.05f, 0.065f, 0.05f),
@@ -2095,6 +2264,10 @@ class GameView(context: Context) : View(context) {
         paint.shader = RadialGradient(w / 2f, h / 2f, max(w, h) * 0.72f,
             intArrayOf(Color.TRANSPARENT, Color.argb(125, 0, 0, 0)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
         canvas.drawRect(0f, 0f, w, h, paint)
+        paint.shader = RadialGradient(w / 2f, h / 2f, s * 0.48f,
+            intArrayOf(Color.TRANSPARENT, Color.argb(35, 0, 0, 0)),
+            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
+        canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
         drawLensArtifacts(canvas)
         drawOldCameraEffect(canvas)
@@ -2116,12 +2289,14 @@ class GameView(context: Context) : View(context) {
             Color.rgb(210, 220, 210))
         label(canvas, "AUDIO ON", w - s * 0.04f, s * 0.115f, s * 0.026f,
             Color.rgb(210, 220, 210), Paint.Align.RIGHT)
+        label(canvas, "GPS 55.75N 37.62E  LOW LIGHT", w / 2f, h - s * 0.055f, s * 0.022f,
+            Color.rgb(210, 220, 210), Paint.Align.CENTER)
         label(canvas, cameraTimeFormat.format(Date()), w / 2f, h - s * 0.025f, s * 0.022f,
             Color.WHITE, Paint.Align.CENTER)
         label(canvas, "SCORE $score", w / 2f, s * 0.065f, s * 0.035f,
             Color.rgb(156, 255, 87), Paint.Align.CENTER, true)
         val objective = when (missionStage) {
-            MissionStage.HUNT -> "ЦЕЛЬ: ликвидируй 5 ботов ($missionKills/5)"
+            MissionStage.HUNT -> "КОМАНДНЫЙ БОЙ: ликвидируй врагов ($missionKills/5)"
             MissionStage.BOSS -> "ЦЕЛЬ: нейтрализуй командира"
             MissionStage.EXTRACTION -> "ЦЕЛЬ: достигни эвакуации"
         }
@@ -2221,7 +2396,7 @@ class GameView(context: Context) : View(context) {
         canvas.drawRect(0f, 0f, w, h, paint)
         val s = min(w, h)
         val escaped = endingKind == EndingKind.ESCAPED
-        val title = if (escaped) "ЭВАКУАЦИЯ ЗАВЕРШЕНА" else "КОРИДОР ЗАКРЫТ"
+        val title = if (escaped) "ЭВАКУАЦИЯ ЗАВЕРШЕНА" else "АНГАР ЗАКРЫТ"
         val text = if (escaped) {
             "Ты вынес архив и покинул зону. Сигнал тревоги остался за спиной."
         } else {

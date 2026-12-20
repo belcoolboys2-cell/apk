@@ -106,7 +106,8 @@ private data class Bot(
     val skin: Int = Color.rgb(201, 142, 104),
     val boss: Boolean = false,
     val maxHealth: Float = 100f,
-    val team: Int = 1
+    val team: Int = 1,
+    val name: String = "БОЕЦ"
 )
 
 private data class Door(
@@ -160,11 +161,11 @@ private val BOX_FACES = listOf(
 private val LIGHT_DIR = Vec3(-0.35f, 0.85f, 0.25f).normalized()
 
 private val CEILING_LIGHTS = listOf(
-    Vec3(-6f, 7.4f, -24f), Vec3(6f, 7.4f, -24f),
-    Vec3(-6f, 7.4f, -12f), Vec3(6f, 7.4f, -12f),
-    Vec3(-6f, 7.4f, 0f), Vec3(6f, 7.4f, 0f),
-    Vec3(-6f, 7.4f, 12f), Vec3(6f, 7.4f, 12f),
-    Vec3(-6f, 7.4f, 24f), Vec3(6f, 7.4f, 24f)
+    Vec3(-6f, 7.4f, -24f), Vec3(0f, 7.4f, -24f), Vec3(6f, 7.4f, -24f),
+    Vec3(-6f, 7.4f, -12f), Vec3(0f, 7.4f, -12f), Vec3(6f, 7.4f, -12f),
+    Vec3(-6f, 7.4f, 0f), Vec3(0f, 7.4f, 0f), Vec3(6f, 7.4f, 0f),
+    Vec3(-6f, 7.4f, 12f), Vec3(0f, 7.4f, 12f), Vec3(6f, 7.4f, 12f),
+    Vec3(-6f, 7.4f, 24f), Vec3(0f, 7.4f, 24f), Vec3(6f, 7.4f, 24f)
 )
 
 private const val PI_F = 3.1415927f
@@ -181,6 +182,9 @@ private val ALLY_COLORS = intArrayOf(
     Color.rgb(70, 110, 90),
     Color.rgb(80, 100, 130)
 )
+
+private val ALLY_NAMES = arrayOf("АЛЕКСЕЙ", "МАКСИМ", "ДЕНИС", "ИЛЬЯ")
+private val ENEMY_NAMES = arrayOf("ВОЛК", "ТИГР", "БАРС", "РЫСЬ", "ГРОМ", "ТЕНЬ")
 
 private val CHARACTER_COLOR_NAMES = arrayOf("OLIVE", "TAN", "GRAY", "RED")
 
@@ -286,6 +290,7 @@ class GameView(context: Context) : View(context) {
     init {
         isFocusable = true
         isFocusableInTouchMode = true
+        buildHangar()
     }
 
     override fun onAttachedToWindow() {
@@ -563,6 +568,7 @@ class GameView(context: Context) : View(context) {
                 ALLY_COLORS[random.nextInt(ALLY_COLORS.size)],
                 skin = SKIN_TONES[random.nextInt(SKIN_TONES.size)],
                 team = 0,
+                name = ALLY_NAMES[index],
                 wanderTimer = randomFloat(1f, 4f)
             ))
         }
@@ -574,6 +580,7 @@ class GameView(context: Context) : View(context) {
                 CHARACTER_COLORS[random.nextInt(CHARACTER_COLORS.size)],
                 skin = SKIN_TONES[random.nextInt(SKIN_TONES.size)],
                 team = 1,
+                name = ENEMY_NAMES[index],
                 wanderAngle = PI_F,
                 wanderTimer = randomFloat(1f, 4f)
             ))
@@ -1126,7 +1133,8 @@ class GameView(context: Context) : View(context) {
             health = 300f,
             skin = SKIN_TONES[3],
             boss = true,
-            maxHealth = 300f
+            maxHealth = 300f,
+            name = "КОМАНДИР"
         ))
     }
 
@@ -1277,17 +1285,38 @@ class GameView(context: Context) : View(context) {
             min(w, h) * 0.047f, Color.WHITE, Paint.Align.CENTER, true)
     }
 
+    private fun drawMenuHangar(canvas: Canvas) {
+        val oldPos = playerPos
+        val oldYaw = yaw
+        val oldPitch = pitch
+        val oldAim = aimAmount
+        try {
+            playerPos = Vec3(0f, 0f, -24f)
+            yaw = 0f
+            pitch = 0f
+            aimAmount = 0f
+            val faces = ArrayList<Face3D>(worldFaces)
+            for (door in doors) addDoorFaces(faces, door)
+            drawFaces(canvas, faces)
+        } finally {
+            playerPos = oldPos
+            yaw = oldYaw
+            pitch = oldPitch
+            aimAmount = oldAim
+        }
+    }
+
     private fun drawMenu(canvas: Canvas) {
-        paint.shader = LinearGradient(0f, 0f, 0f, h,
-            intArrayOf(Color.rgb(12, 20, 17), Color.rgb(5, 8, 7)), floatArrayOf(0f, 1f), Shader.TileMode.CLAMP)
-        paint.style = Paint.Style.FILL
-        canvas.drawRect(0f, 0f, w, h, paint)
+        drawMenuHangar(canvas)
         paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(155, 5, 8, 7)
+        canvas.drawRect(0f, 0f, w, h, paint)
 
         val s = min(w, h)
         label(canvas, "BODYCAM", w * 0.07f, h * 0.18f, s * 0.12f,
             Color.rgb(156, 255, 87), bold = true)
-        label(canvas, "TEAM HANGAR", w * 0.07f, h * 0.25f, s * 0.045f,
+        label(canvas, "КОМАНДНЫЙ БОЙ // АНГАР", w * 0.07f, h * 0.25f, s * 0.045f,
             Color.rgb(190, 205, 194))
         label(canvas, "МОДЕЛЬ ПЕРСОНАЖА", w * 0.07f, h * 0.33f, s * 0.035f,
             Color.rgb(150, 165, 153), bold = true)
@@ -1310,7 +1339,9 @@ class GameView(context: Context) : View(context) {
             label(canvas, CHARACTER_COLOR_NAMES[i], rect.centerX(), rect.bottom + s * 0.04f,
                 s * 0.026f, Color.rgb(190, 205, 194), Paint.Align.CENTER)
         }
-        drawButton(canvas, startButton, "НАЧАТЬ СМЕНУ", true)
+        label(canvas, "4 СОЮЗНИКА  •  6 ПРОТИВНИКОВ  •  БОСС  •  2 КОНЦОВКИ",
+            w * 0.07f, h * 0.70f, s * 0.026f, Color.rgb(190, 205, 194))
+        drawButton(canvas, startButton, "НАЧАТЬ КОМАНДНЫЙ БОЙ", true)
         label(canvas, "Движение: панель слева  •  Камера: перетаскивание  •  Oгонь: FIRE  •  R: перезарядка",
             w * 0.07f, h * 0.96f, s * 0.027f, Color.rgb(150, 165, 153))
         drawMenuCharacter3D(canvas)
@@ -1535,7 +1566,7 @@ class GameView(context: Context) : View(context) {
             val lightDistance = toLight.length()
             val pointDiffuse = max(0f, face.normal.dot(toLight.normalized())) /
                 (1f + lightDistance * lightDistance * 0.12f)
-            val brightness = (0.32f + diffuse * 0.30f + pointDiffuse * 0.75f).coerceIn(0.25f, 1.25f)
+            val brightness = (0.45f + diffuse * 0.35f + pointDiffuse * 1.10f).coerceIn(0.35f, 1.35f)
             var color = if (face.emissive) face.color else shade(face.color, brightness)
             if (!face.emissive) {
                 val fog = (depth / 38f).coerceIn(0f, 0.55f)
@@ -1642,10 +1673,12 @@ class GameView(context: Context) : View(context) {
             skin, right, up, forward, segments = 6, rings = 3)
         for (index in 0..2) {
             val fingerOffset = forward * (0.03f + index * 0.02f) - up * 0.02f
-            addBox(faces, handLeft + fingerOffset, Vec3(0.025f, 0.025f, 0.05f),
-                shade(skin, 0.85f), right, up, forward)
-            addBox(faces, handRight + fingerOffset, Vec3(0.025f, 0.025f, 0.05f),
-                shade(skin, 0.85f), right, up, forward)
+            val leftFinger = handLeft + fingerOffset
+            val rightFinger = handRight + fingerOffset
+            addCylinder(faces, leftFinger, leftFinger + forward * 0.04f,
+                0.012f, shade(skin, 0.85f), sides = 5)
+            addCylinder(faces, rightFinger, rightFinger + forward * 0.04f,
+                0.012f, shade(skin, 0.85f), sides = 5)
         }
         addEllipsoid(faces, head, Vec3(0.14f, 0.17f, 0.14f),
             skin, right, up, forward, segments = 8, rings = 4)
@@ -1895,11 +1928,23 @@ class GameView(context: Context) : View(context) {
             skin, rig.gunRight, rig.gunUp, rig.gunForward, segments = 6, rings = 3)
         for (index in 0..2) {
             val fingerOffset = rig.gunForward * (0.02f + index * 0.022f) - rig.gunUp * 0.02f
-            addBox(faces, leftHand + fingerOffset, Vec3(0.022f, 0.022f, 0.05f),
-                shade(skin, 0.85f), rig.gunRight, rig.gunUp, rig.gunForward)
-            addBox(faces, rightHand + fingerOffset + rig.gunRight * 0.02f,
-                Vec3(0.022f, 0.022f, 0.05f), shade(skin, 0.85f), rig.gunRight, rig.gunUp, rig.gunForward)
+            val leftFinger = leftHand + fingerOffset
+            val rightFinger = rightHand + fingerOffset + rig.gunRight * 0.02f
+            addCylinder(faces, leftFinger, leftFinger + rig.gunForward * 0.045f,
+                0.012f, shade(skin, 0.85f), sides = 5)
+            addCylinder(faces, rightFinger, rightFinger + rig.gunForward * 0.045f,
+                0.012f, shade(skin, 0.85f), sides = 5)
+            addEllipsoid(faces, leftFinger, Vec3(0.016f, 0.016f, 0.016f),
+                shade(skin, 0.90f), rig.gunRight, rig.gunUp, rig.gunForward, segments = 4, rings = 2)
+            addEllipsoid(faces, rightFinger, Vec3(0.016f, 0.016f, 0.016f),
+                shade(skin, 0.90f), rig.gunRight, rig.gunUp, rig.gunForward, segments = 4, rings = 2)
         }
+        addEllipsoid(faces, rightHand + rig.gunRight * 0.045f + rig.gunUp * 0.02f,
+            Vec3(0.025f, 0.035f, 0.025f), skin, rig.gunRight, rig.gunUp, rig.gunForward,
+            segments = 6, rings = 3)
+        addEllipsoid(faces, leftHand - rig.gunRight * 0.045f + rig.gunUp * 0.02f,
+            Vec3(0.025f, 0.035f, 0.025f), skin, rig.gunRight, rig.gunUp, rig.gunForward,
+            segments = 6, rings = 3)
     }
 
     private fun drawWeapon3D(canvas: Canvas) {
@@ -2019,6 +2064,8 @@ class GameView(context: Context) : View(context) {
         addCylinder(faces, leftElbow, leftHand, 0.045f, sleeve, sides = 6)
         addBox(faces, center - gunForward * 0.30f, Vec3(0.10f, 0.12f, 0.32f),
             wood, gunRight, gunUp, gunForward)
+        addBox(faces, center - gunForward * 0.30f + gunUp * 0.065f,
+            Vec3(0.02f, 0.008f, 0.28f), shade(wood, 0.65f), gunRight, gunUp, gunForward)
         addBox(faces, center - gunForward * 0.47f, Vec3(0.11f, 0.14f, 0.04f),
             dark, gunRight, gunUp, gunForward)
         addBox(faces, center, Vec3(0.10f, 0.12f, 0.42f), metal, gunRight, gunUp, gunForward)
@@ -2028,6 +2075,8 @@ class GameView(context: Context) : View(context) {
         }
         addBox(faces, handguardCenter, Vec3(0.09f, 0.10f, 0.32f),
             wood, gunRight, gunUp, gunForward)
+        addBox(faces, handguardCenter + gunUp * 0.055f, Vec3(0.02f, 0.008f, 0.28f),
+            shade(wood, 0.65f), gunRight, gunUp, gunForward)
         addCylinder(faces, center + gunForward * 0.50f, center + gunForward * 0.82f,
             0.022f, Color.rgb(70, 75, 71), sides = 8)
         addCylinder(faces, center + gunForward * 0.80f, center + gunForward * 0.90f,
@@ -2243,6 +2292,17 @@ class GameView(context: Context) : View(context) {
         paint.style = Paint.Style.FILL
     }
 
+    private fun teamLines(team: Int): List<String> {
+        val members = bots.filter { it.team == team }
+        val alive = members.filter { !it.dead }.map { it.name }
+        val label = if (team == 0) "СВОИ" else "ВРАГИ"
+        val split = (alive.size + 1) / 2
+        val first = alive.take(split).joinToString(", ")
+        val second = alive.drop(split).joinToString(", ")
+        val header = "$label ${alive.size}/${members.size}" + if (first.isNotEmpty()) ": $first" else ""
+        return if (second.isEmpty()) listOf(header) else listOf(header, second)
+    }
+
     private fun drawBodycam(canvas: Canvas) {
         val s = min(w, h)
         paint.shader = null
@@ -2300,8 +2360,16 @@ class GameView(context: Context) : View(context) {
             MissionStage.BOSS -> "ЦЕЛЬ: нейтрализуй командира"
             MissionStage.EXTRACTION -> "ЦЕЛЬ: достигни эвакуации"
         }
-        label(canvas, objective, w / 2f, s * 0.115f, s * 0.027f,
+        label(canvas, objective, w / 2f, s * 0.20f, s * 0.027f,
             Color.rgb(220, 230, 215), Paint.Align.CENTER)
+        teamLines(0).forEachIndexed { index, line ->
+            label(canvas, line, s * 0.04f, s * (0.14f + index * 0.03f), s * 0.022f,
+                Color.rgb(120, 190, 255), bold = index == 0)
+        }
+        teamLines(1).forEachIndexed { index, line ->
+            label(canvas, line, w - s * 0.04f, s * (0.14f + index * 0.03f), s * 0.022f,
+                Color.rgb(255, 140, 110), Paint.Align.RIGHT, bold = index == 0)
+        }
         if (missionStage == MissionStage.EXTRACTION && playerPos.z > 24f) {
             label(canvas, "E — ЭВАКУАЦИЯ   F — ОСТАТЬСЯ", w / 2f, h * 0.76f, s * 0.032f,
                 Color.rgb(255, 220, 120), Paint.Align.CENTER, true)
@@ -2320,11 +2388,11 @@ class GameView(context: Context) : View(context) {
         val healthWidth = w * 0.19f
         paint.style = Paint.Style.FILL
         paint.color = Color.argb(150, 0, 0, 0)
-        canvas.drawRect(s * 0.04f, h * 0.16f, s * 0.04f + healthWidth, h * 0.16f + s * 0.025f, paint)
+        canvas.drawRect(s * 0.04f, h * 0.23f, s * 0.04f + healthWidth, h * 0.23f + s * 0.025f, paint)
         paint.color = if (health > 35f) Color.rgb(156, 255, 87) else Color.rgb(255, 90, 70)
-        canvas.drawRect(s * 0.04f, h * 0.16f,
-            s * 0.04f + healthWidth * (health / 100f), h * 0.16f + s * 0.025f, paint)
-        label(canvas, "HEALTH ${health.toInt()}", s * 0.04f, h * 0.16f - s * 0.015f,
+        canvas.drawRect(s * 0.04f, h * 0.23f,
+            s * 0.04f + healthWidth * (health / 100f), h * 0.23f + s * 0.025f, paint)
+        label(canvas, "HEALTH ${health.toInt()}", s * 0.04f, h * 0.23f - s * 0.015f,
             s * 0.03f, Color.WHITE, bold = true)
         label(canvas, "$ammo / ${currentWeapon().magazine}", w - s * 0.04f, h * 0.43f, s * 0.055f,
             Color.WHITE, Paint.Align.RIGHT, true)

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.vibe.upgrade2048"
+    namespace = "com.vibe.bodycamforest"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.vibe.upgrade2048"
+        applicationId = "com.vibe.bodycamforest"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
@@ -18,10 +18,6 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
         }
     }
 
